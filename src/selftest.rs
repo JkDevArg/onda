@@ -340,7 +340,7 @@ pub fn run(args: &[String]) -> i32 {
             println!("t={}s lienzos={:?}", i + 1, s.bitrates.iter().map(|b| b.canvas).collect::<Vec<_>>());
         }
     }
-    let preview = engine.preview_frame(preview_canvas).map(|p| (p.width(), p.height()));
+    let preview = engine.preview_frame(preview_canvas).map(|p| (p.width, p.height));
     println!("preview={preview:?} bitrates={:?}", engine.stats().bitrates);
     let health = engine.frame_health(&config.scenes[0]);
     println!("estado de las fuentes: {health:?}");
@@ -360,13 +360,9 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// Guarda un frame (NV12 o BGRA) como PNG.
-fn save_png(frame: Option<crate::engine::sys::PixelBuffer>, path: &str) {
-    let Some(frame) = frame else {
+fn save_png(frame: Option<crate::engine::sys::CpuImage>, path: &str) {
+    let Some(image) = frame else {
         eprintln!("sin frame para {path}");
-        return;
-    };
-    let Some(image) = frame.read_bgra() else {
-        eprintln!("no se pudo leer el frame para {path}");
         return;
     };
     let mut rgba = image.bgra.to_vec();

@@ -322,8 +322,8 @@ struct Inner {
     standby: Mutex<Vec<CaptureKey>>,
     capture_slots: Mutex<Arc<CaptureSlots>>,
     audio_sessions: Mutex<AudioSessions>,
-    /// Último preview de cada lienzo.
-    preview: Mutex<[Option<PixelBuffer>; 2]>,
+    /// Último preview de cada lienzo, ya copiado a la CPU (ver `Engine::preview_frame`).
+    preview: Mutex<[Option<super::sys::CpuImage>; 2]>,
     /// Tamaño en pantalla del preview de cada lienzo.
     preview_size: Mutex<[(u32, u32); 2]>,
     /// Mensaje del chat que muestran las fuentes «Chat individual».
@@ -848,12 +848,16 @@ impl Engine {
 
     // ----- preview -----
 
-    pub fn preview_frame(&self, canvas: Canvas) -> Option<PixelBuffer> {
+    /// Último preview del lienzo, en BGRA en memoria. La copia a la CPU la hace
+    /// el hilo del compositor, sólo mientras la UI lo pinta (`preview_seen`) y a
+    /// lo sumo a 1280×720 (ver `set_preview_size`). Es la ruta de respaldo: la
+    /// textura compartida (Task 13) evita la copia.
+    pub fn preview_frame(&self, canvas: Canvas) -> Option<super::sys::CpuImage> {
         self.inner.preview.lock()[ix(canvas)].clone()
     }
 
     pub fn set_preview_size(&self, canvas: Canvas, width: u32, height: u32) {
-        let size = (width.clamp(64, 3840), height.clamp(64, 3840));
+        let size = fit_preview(width.clamp(64, 3840), height.clamp(64, 3840));
         let mut current = self.inner.preview_size.lock();
         current[ix(canvas)] = size;
     }
@@ -1553,6 +1557,17 @@ fn adapt_bitrate(inner: &Inner, now: Instant) {
 // =====================================================================
 
 const PREVIEW_STALE_NS: u64 = 1_500_000_000;
+/// Tamaño máximo del preview que se copia a la CPU (lado largo × lado corto).
+const PREVIEW_MAX: (u32, u32) = (1280, 720);
+
+/// `(w, h)` reducido (sin deformar) para que quepa en `PREVIEW_MAX`, en
+/// horizontal o en vertical. Lados pares, como el resto de frames.
+fn fit_preview(w: u32, h: u32) -> (u32, u32) {
+    let (long, short) = if w >= h { PREVIEW_MAX } else { (PREVIEW_MAX.1, PREVIEW_MAX.0) };
+    let scale = (f64::from(long) / f64::from(w)).min(f64::from(short) / f64::from(h)).min(1.0);
+    let even = |v: f64| ((v.round() as u32) & !1).max(64);
+    (even(f64::from(w) * scale), even(f64::from(h) * scale))
+}
 const PREVIEW_POKE_NS: u64 = 700_000_000;
 
 /// Suavizado de las transiciones (entra y sale despacio).
@@ -2140,10 +2155,12 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
             }
         }
         if preview_removed.contains(&true) || new_preview.iter().any(Option::is_some) {
+            // La lectura a la CPU, fuera del cerrojo (la UI lo toma para pintar).
+            let images = new_preview.map(|preview| preview.and_then(|p| p.read_bgra()));
             let mut stored = inner.preview.lock();
-            for ((slot, preview), removed) in stored.iter_mut().zip(new_preview).zip(preview_removed) {
-                if removed || preview.is_some() {
-                    *slot = preview;
+            for ((slot, image), removed) in stored.iter_mut().zip(images).zip(preview_removed) {
+                if removed || image.is_some() {
+                    *slot = image;
                 }
             }
             drop(stored);
@@ -2545,5 +2562,46 @@ fn live_keeps_captures_of_other_scenes_open() {
     }
     engine.inner.sync_captures();
     assert_eq!(open(), [CaptureKey::Window(2)]);
+    engine.shutdown();
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "hw"]
+fn preview_frame_respects_requested_size() {
+    let mut cfg = Config::default();
+    cfg.audio.mic_enabled = false;
+    cfg.audio.system_enabled = false;
+    cfg.video.width = 1920;
+    cfg.video.height = 1080;
+    cfg.active_scene_mut().sources = vec![Source::new("Fondo", SourceKind::Color { rgb: 0x3366CC }, (1920, 1080))];
+    let (engine, _preview) = Engine::new(&cfg);
+    engine.set_scene(cfg.active_scene());
+    // Espera (mientras la UI «pinta») a que el preview tenga el tamaño `size`.
+    let wait = |size: (u32, u32)| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            engine.preview_seen();
+            if let Some(image) = engine.preview_frame(Canvas::Main)
+                && (image.width, image.height) == size
+            {
+                return image;
+            }
+            assert!(Instant::now() < deadline, "sin preview de {size:?}");
+            std::thread::sleep(Duration::from_millis(16));
+        }
+    };
+    engine.set_preview_size(Canvas::Main, 640, 360);
+    let image = wait((640, 360));
+    assert_eq!(image.bgra.len(), 640 * 360 * 4);
+    // BGRA del color de la fuente (con el redondeo del NV12 de por medio).
+    let px = &image.bgra[(180 * 640 + 320) * 4..][..4];
+    for (got, want) in px.iter().zip([0xCC, 0x66, 0x33, 0xFF]) {
+        assert!((i32::from(*got) - want).abs() <= 3, "{px:?}");
+    }
+    // Lo que se copia a la CPU no pasa de 1280×720.
+    engine.set_preview_size(Canvas::Main, 1920, 1080);
+    let image = wait((1280, 720));
+    assert_eq!(image.bgra.len(), 1280 * 720 * 4);
     engine.shutdown();
 }

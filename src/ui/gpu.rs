@@ -188,8 +188,10 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
         .text_sm()
         .child(row(tr("Composición", "Compositing"), composition, Some(composition_level)))
         .child(row(
-            "Preview",
-            tr("Reescalado en la GPU desde la composición", "Scaled on the GPU from the composite").into(),
+            tr("Vista previa", "Preview"),
+            // Ruta de respaldo hasta la textura compartida (Task 13): el preview
+            // se reescala en la GPU y se copia a la CPU para pintarlo.
+            tr("Copia a CPU (respaldo), reescalada en la GPU", "CPU copy (fallback), scaled on the GPU").into(),
             Some(composition_level),
         ))
         .children(encoder_rows)

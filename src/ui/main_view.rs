@@ -2144,6 +2144,9 @@ struct PreviewView {
     main: Entity<MainView>,
     engine: Engine,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Imagen de GPUI del último preview de cada lienzo y su generación
+    /// (`CpuImage::generation`): sólo se recrea cuando llega un frame nuevo.
+    images: [Option<(u64, std::sync::Arc<gpui_kit::RenderImage>)>; 2],
     #[cfg(test)]
     renders: usize,
     _subs: [Subscription; 2],
@@ -2271,6 +2274,7 @@ impl PreviewView {
             main,
             engine,
             bounds: Rc::new(Cell::new(None)),
+            images: [None, None],
             #[cfg(test)]
             renders: 0,
             _subs,
@@ -2392,8 +2396,42 @@ impl PreviewView {
     }
 }
 
+impl PreviewView {
+    /// La imagen de GPUI del preview de `canvas`, recreada sólo si el motor
+    /// entregó otro frame. La anterior se suelta del atlas de la ventana: si
+    /// no, cada frame dejaría ahí su textura.
+    fn preview_image(&mut self, canvas: Canvas, window: &mut Window, cx: &mut App) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
+        let slot = &mut self.images[canvas_index(canvas)];
+        let Some(frame) = self.engine.preview_frame(canvas) else {
+            if let Some((_, old)) = slot.take() {
+                cx.drop_image(old, Some(window));
+            }
+            return None;
+        };
+        if let Some((generation, image)) = slot
+            && *generation == frame.generation
+        {
+            return Some(image.clone());
+        }
+        // GPUI guarda sus imágenes en BGRA, igual que el preview.
+        let buffer = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra.to_vec())?;
+        let image = std::sync::Arc::new(gpui_kit::RenderImage::new([image::Frame::new(buffer)]));
+        if let Some((_, old)) = slot.replace((frame.generation, image.clone())) {
+            cx.drop_image(old, Some(window));
+        }
+        Some(image)
+    }
+}
+
+fn canvas_index(canvas: Canvas) -> usize {
+    match canvas {
+        Canvas::Main => 0,
+        Canvas::Vertical => 1,
+    }
+}
+
 impl Render for PreviewView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {
             self.renders += 1;
@@ -2415,8 +2453,9 @@ impl Render for PreviewView {
         });
         let empty = m.config.active_scene().sources.is_empty();
         self.engine.preview_seen();
-        let frames: ArrayVec<(Canvas, crate::engine::sys::PixelBuffer), 2> =
-            canvases.iter().filter_map(|(c, _)| Some((*c, self.engine.preview_frame(*c)?))).collect();
+        let shown: ArrayVec<Canvas, 2> = canvases.iter().map(|(c, _)| *c).collect();
+        let frames: ArrayVec<(Canvas, std::sync::Arc<gpui_kit::RenderImage>), 2> =
+            shown.into_iter().filter_map(|c| Some((c, self.preview_image(c, window, cx)?))).collect();
         let hide_chat = self.hide_chat_buttons(cx);
         let twitch_marks = self.twitch_marks(cx);
         let muted = cx.theme().muted_foreground;
@@ -2482,9 +2521,11 @@ impl Render for PreviewView {
                             },
                             move |_, rects, window, cx| {
                                 for (canvas, rect) in &rects {
-                                    // Task 7: el preview se pinta desde una lectura del frame
-                                    // (en macOS era `paint_surface` con el IOSurface).
-                                    let _ = (canvas, rect, &frames);
+                                    // Respaldo: una imagen copiada a la CPU (en macOS era
+                                    // `paint_surface` con el IOSurface; ver Task 13).
+                                    if let Some((_, image)) = frames.iter().find(|(c, _)| c == canvas) {
+                                        let _ = window.paint_image(*rect, *rect, Corners::default(), image.clone(), 0, false);
+                                    }
                                 }
                                 if rects.len() > 1 {
                                     for (canvas, rect) in &rects {
