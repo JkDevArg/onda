@@ -29,7 +29,8 @@ use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemIntero
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, WS_EX_TOOLWINDOW,
+    GetSystemMetrics, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, Interface, PWSTR};
 
@@ -183,6 +184,21 @@ fn capture_item(target: StreamTarget) -> windows::core::Result<GraphicsCaptureIt
     }
 }
 
+/// Tamaño de las superficies de WGC. Una ventana puede crecer: si su contenido
+/// no cabe, hay que recrearlas y, con la ventana quieta, WGC puede no volver a
+/// entregar el frame completo. Por eso las de una ventana miden como toda la
+/// pantalla virtual (el contenido válido lo dice `ContentSize`).
+fn pool_size(target: StreamTarget, item: SizeInt32) -> SizeInt32 {
+    match target {
+        StreamTarget::Monitor(_) => item,
+        StreamTarget::Window(_) => {
+            // SAFETY: consultas sin punteros.
+            let (w, h) = unsafe { (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) };
+            SizeInt32 { Width: item.Width.max(w).max(1), Height: item.Height.max(h).max(1) }
+        }
+    }
+}
+
 /// Lo que recuerda el manejador de frames entre llamadas.
 struct FrameState {
     /// Tamaño con el que está creado el pool de WGC.
@@ -210,7 +226,7 @@ impl ScreenStream {
         }
         let device = direct3d_device()?;
         let item = capture_item(target)?;
-        let size = item.Size()?;
+        let size = pool_size(target, item.Size()?);
         let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, format, 2, size)?;
         let session = pool.CreateCaptureSession(&item)?;
@@ -243,10 +259,16 @@ impl ScreenStream {
                 if content.Width <= 0 || content.Height <= 0 {
                     return frame.Close();
                 }
-                if (content.Width, content.Height) != (state.pool_size.Width, state.pool_size.Height) {
-                    // La ventana cambió de tamaño: el pool de WGC se recrea con el nuevo.
-                    pool.Recreate(&direct3d_device()?, format, 2, content)?;
-                    state.pool_size = content;
+                if content.Width > state.pool_size.Width || content.Height > state.pool_size.Height {
+                    // El contenido ya no cabe en las superficies de WGC: se recrean
+                    // más grandes. Este frame sale recortado; con una ventana quieta
+                    // WGC puede no mandar otro, por eso el pool nace con margen.
+                    let grown = SizeInt32 {
+                        Width: content.Width.max(state.pool_size.Width),
+                        Height: content.Height.max(state.pool_size.Height),
+                    };
+                    pool.Recreate(&direct3d_device()?, format, 2, grown)?;
+                    state.pool_size = grown;
                 }
                 let now = Instant::now();
                 let limit = fps.load(Ordering::Relaxed);
