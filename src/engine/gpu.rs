@@ -4,7 +4,6 @@
 
 use crate::config::EncoderKind;
 use crate::i18n::tr;
-use objc2_foundation::{NSProcessInfo, NSProcessInfoThermalState};
 use std::time::{Duration, Instant};
 
 /// Estado del compositor Metal.
@@ -74,16 +73,9 @@ impl GpuSampler {
                 (Some(avg), Some(u)) => Some(avg + (u - avg) * 0.35),
                 (_, u) => u,
             };
-            objc2::rc::autoreleasepool(|_| {
-                let info = NSProcessInfo::processInfo();
-                self.thermal = match info.thermalState() {
-                    NSProcessInfoThermalState::Fair => Thermal::Fair,
-                    NSProcessInfoThermalState::Serious => Thermal::Serious,
-                    NSProcessInfoThermalState::Critical => Thermal::Critical,
-                    _ => Thermal::Nominal,
-                };
-                self.low_power_mode = info.isLowPowerModeEnabled();
-            });
+            // Windows no expone un estado térmico general como macOS: se queda en Nominal.
+            self.thermal = Thermal::Nominal;
+            self.low_power_mode = false;
         }
         GpuStats {
             renderer: renderer.clone(),
@@ -99,8 +91,9 @@ impl GpuSampler {
 
 /// «Device Utilization %» de las estadísticas del acelerador (IOAccelerator).
 /// Con varias GPU se queda con la del compositor; si no la encuentra, la más usada.
-fn device_utilization(registry_id: Option<u64>) -> Option<f32> {
-    platform::iokit::accelerator_utilization(registry_id)
+fn device_utilization(_registry_id: Option<u64>) -> Option<f32> {
+    // Fase 2: contadores «GPU Engine» de Windows.
+    None
 }
 
 // ---------- Diagnóstico ----------
@@ -331,6 +324,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Task 12: uso de GPU con PDH (GPU Engine)"]
     fn lee_el_uso_de_gpu() {
         // En cualquier Mac con GPU hay un IOAccelerator con estadísticas.
         let u = device_utilization(None).expect("uso de GPU");

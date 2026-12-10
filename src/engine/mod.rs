@@ -26,6 +26,18 @@ use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+/// Registra una sola vez por tipo que una fuente todavía no funciona en Windows.
+/// La fuente se dibuja vacía; nunca entra en pánico.
+pub(crate) fn not_yet_on_windows(kind: &'static str, detail: &str) {
+    use std::sync::Mutex;
+    static WARNED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    if !warned.contains(&kind) {
+        warned.push(kind);
+        log::warn!("{kind}: no disponible en Windows todavía ({detail})");
+    }
+}
+
 pub(super) fn frame_timings_enabled() -> bool {
     std::env::var_os("ONDA_FRAME_TIMINGS").is_some_and(|v| v == "1")
 }

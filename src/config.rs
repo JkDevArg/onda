@@ -890,13 +890,20 @@ impl BrowserSource {
         if url.is_empty() {
             return None;
         }
-        if url.starts_with('/') || url.starts_with('~') {
-            let path = if let Some(rest) = url.strip_prefix("~/") {
+        // Ruta de Windows con unidad: `C:\…` o `C:/…`.
+        let drive = |s: &str| {
+            let b = s.as_bytes();
+            b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+        };
+        if url.starts_with('/') || url.starts_with('~') || drive(url) {
+            let path = if let Some(rest) = url.strip_prefix("~/").or_else(|| url.strip_prefix("~\\")) {
                 dirs::home_dir()?.join(rest).to_string_lossy().to_string()
             } else {
                 url.to_string()
             };
-            return Some(format!("file://{path}"));
+            let path = path.replace('\\', "/");
+            // `file:///C:/…` en Windows; `file:///home/…` con rutas absolutas de Unix.
+            return Some(if drive(&path) { format!("file:///{path}") } else { format!("file://{path}") });
         }
         if url.contains("://") || url.starts_with("about:") || url.starts_with("data:") {
             return Some(url.to_string());
@@ -1948,7 +1955,8 @@ impl Config {
         self.update_chat_defaults();
     }
 
-    /// Guarda de forma atómica y con permisos 0600 (contiene claves de emisión).
+    /// Guarda de forma atómica. En Windows, %APPDATA% sólo es legible por el
+    /// usuario (ACL heredada del perfil), lo que protege las claves de emisión.
     pub fn save(&self) -> std::io::Result<()> {
         self.save_seq(next_save_seq())
     }
@@ -1956,7 +1964,6 @@ impl Config {
     /// Guarda sólo si ningún estado posterior (`seq` mayor) se ha guardado ya en la misma ruta.
     pub fn save_seq(&self, seq: u64) -> std::io::Result<()> {
         use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         // Un guardado de fondo y el de salir pueden coincidir: con el mismo
         // temporal, uno truncaría el que el otro está a punto de renombrar, o un
         // clon antiguo en segundo plano pisaría uno más reciente.
@@ -1976,9 +1983,7 @@ impl Config {
             .write(true)
             .create(true)
             .truncate(true)
-            .mode(0o600)
             .open(&tmp)?;
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
         file.write_all(&data)?;
         file.sync_all()?;
         std::fs::rename(&tmp, &path)?;
@@ -2417,6 +2422,10 @@ mod canvas_tests {
         assert_eq!(url("http://localhost:3000"), Some("http://localhost:3000".into()));
         assert_eq!(url("/Users/yo/overlay.html"), Some("file:///Users/yo/overlay.html".into()));
         assert!(url("~/overlay.html").unwrap().starts_with("file:///"));
+        assert!(!url("~/overlay.html").unwrap().contains('\\'), "una URL de archivo no lleva barras invertidas");
+        assert_eq!(url(r"C:\overlays\alerta.html"), Some("file:///C:/overlays/alerta.html".into()));
+        assert_eq!(url("D:/overlays/chat.html"), Some("file:///D:/overlays/chat.html".into()));
+        assert_eq!(url("c:"), Some("https://c:".into()), "una letra de unidad sola no es una ruta");
     }
 
     #[test]

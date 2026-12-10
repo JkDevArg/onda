@@ -1,15 +1,11 @@
-//! Quitar el fondo de la cámara sin croma: Vision calcula, en el Neural Engine,
-//! una máscara de la persona para cada frame nuevo, que se suaviza en el tiempo
-//! donde la imagen está quieta. Sólo hay hilo (y consumo) mientras alguna fuente
-//! visible lo pide.
+//! Quitar el fondo de la cámara sin croma. Pendiente en Windows (fase 3: ONNX
+//! Runtime + DirectML); por ahora no se publica máscara y la cámara se ve
+//! entera. Se conserva el suavizado temporal, que es independiente del modelo.
+//! La versión de macOS (Vision) está en upstream (`src/engine/segment.rs`).
 
 use super::capture::{FrameSlot, MaskedSlot};
-use super::sys::{BufferPool, ColorMatrix, PixelBuffer};
-use objc2_core_video::{kCVPixelFormatType_32BGRA, kCVPixelFormatType_OneComponent8};
-use platform::vision::PersonSegmenter;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 pub struct Segmenter {
     pub output: Arc<MaskedSlot>,
@@ -19,22 +15,11 @@ pub struct Segmenter {
 }
 
 impl Segmenter {
-    /// `active`: si alguien usa los frames. Mientras no (ventana oculta y sin
-    /// emisión ni grabación) no se calcula la máscara, que es lo caro.
+    /// `active`: si alguien usa los frames. Mientras no, no se calcula la máscara.
     pub fn start(input: Arc<FrameSlot>, fast: bool, active: Arc<AtomicBool>) -> Self {
-        let output = Arc::new(MaskedSlot::default());
-        let stop = Arc::new(AtomicBool::new(false));
-        let (out, flag) = (output.clone(), stop.clone());
-        if let Err(e) = std::thread::Builder::new()
-            .name("onda-segment".into())
-            .spawn(move || {
-                platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
-                run(input, out, flag, fast, active)
-            })
-        {
-            log::warn!("No se pudo iniciar la segmentación: {e}");
-        }
-        Self { output, fast, stop }
+        let _ = (input, active);
+        super::not_yet_on_windows("quitar fondo", "sin modelo de segmentación");
+        Self { output: Arc::new(MaskedSlot::default()), fast, stop: Arc::new(AtomicBool::new(false)) }
     }
 }
 
@@ -44,113 +29,21 @@ impl Drop for Segmenter {
     }
 }
 
-fn run(input: Arc<FrameSlot>, output: Arc<MaskedSlot>, stop: Arc<AtomicBool>, fast: bool, active: Arc<AtomicBool>) {
-    // «Balanced» va sobrado a 30-60 fps en Apple Silicon con bordes limpios;
-    // «Fast» gasta la mitad. Se crea y se usa sólo en este hilo.
-    let segmenter = PersonSegmenter::new(fast);
-    let mut matte = Matte::default();
-    let mut generation = 0u64;
-    let mut warned = false;
-    while !stop.load(Ordering::Relaxed) {
-        let Some((frame, next)) = input.wait_newer(generation, Duration::from_millis(200)) else { continue };
-        generation = next;
-        if !active.load(Ordering::Relaxed) {
-            continue;
-        }
-        objc2::rc::autoreleasepool(|_| {
-            let mask = match segmenter.segment(&frame.0) {
-                Ok(mask) => mask,
-                Err(error) => {
-                    if !warned {
-                        warned = true;
-                        log::warn!("Vision no pudo segmentar el frame: {}", error.localizedDescription());
-                    }
-                    return;
-                }
-            };
-            if let Some(mask) = mask.and_then(|mask| matte.update(&mask, &frame)) {
-                output.publish(frame, mask);
-            }
-        });
-    }
-}
-
 /// Peso de la máscara nueva donde la imagen está quieta: Vision duda frame a
 /// frame en lo ambiguo (el micro, un objeto con cara) y eso se ve como parpadeo.
+#[allow(dead_code)]
 const STILL_WEIGHT: f32 = 0.2;
 /// Diferencia de luma (0-255) que se considera ruido del sensor…
+#[allow(dead_code)]
 const LUMA_NOISE: f32 = 6.0;
 /// …y a partir de la que es movimiento real: ahí manda la máscara nueva, sin estela.
+#[allow(dead_code)]
 const LUMA_MOTION: f32 = 30.0;
-
-/// Suavizado temporal de la máscara, a su resolución (unos cientos de KB).
-#[derive(Default)]
-struct Matte {
-    width: usize,
-    height: usize,
-    /// Máscara suavizada (0..1).
-    value: Vec<f32>,
-    /// Luma del frame anterior, muestreada en la rejilla de la máscara.
-    luma: Vec<u8>,
-    /// Máscara y luma del frame actual, contiguas.
-    mask_now: Vec<u8>,
-    luma_now: Vec<u8>,
-    columns: LumaColumns,
-    pool: Option<BufferPool>,
-}
-
-impl Matte {
-    /// Suaviza `mask` (OneComponent8 de Vision) con la luma de `frame` y la deja
-    /// en un `PixelBuffer` con IOSurface (lo que necesita Metal).
-    fn update(&mut self, mask: &PixelBuffer, frame: &PixelBuffer) -> Option<PixelBuffer> {
-        let (w, h) = (mask.width(), mask.height());
-        if w == 0 || h == 0 {
-            return None;
-        }
-        if (w, h) != (self.width, self.height) {
-            *self = Self { width: w, height: h, ..Self::default() };
-        }
-        self.mask_now.resize(w * h, 0);
-        if let Some(lock) = mask.lock_read()
-            && let Some(plane) = lock.plane(0)
-        {
-            for row in 0..h {
-                let src = plane.row(row, w);
-                self.mask_now[row * w..row * w + src.len()].copy_from_slice(src);
-            }
-        }
-        let luma = sample_luma(frame, w, h, &mut self.luma_now, &mut self.columns).then_some(self.luma_now.as_slice());
-        if self.value.len() != w * h {
-            // Primer frame: sin historia que suavizar.
-            self.value = self.mask_now.iter().map(|&m| m as f32 / 255.0).collect();
-            self.luma = luma.map_or_else(|| vec![0; w * h], <[u8]>::to_vec);
-        } else {
-            smooth(&mut self.value, &mut self.luma, &self.mask_now, luma);
-        }
-
-        if self.pool.is_none() {
-            self.pool = BufferPool::new(w as u32, h as u32, kCVPixelFormatType_OneComponent8, ColorMatrix::Bt709);
-        }
-        let mut target = self.pool.as_ref()?.next_mut()?;
-        if let Some(mut lock) = target.lock()
-            && let Some(plane) = lock.plane_mut(0)
-        {
-            let stride = plane.stride;
-            for (row, values) in self.value.chunks_exact(w).enumerate() {
-                let start = (row * stride).min(plane.data.len());
-                let end = (start + w.min(stride)).min(plane.data.len());
-                for (o, v) in plane.data[start..end].iter_mut().zip(values) {
-                    *o = (v * 255.0 + 0.5) as u8;
-                }
-            }
-        }
-        Some(target.into_shared())
-    }
-}
 
 /// Mezcla la máscara nueva con la acumulada: mucho donde la imagen está quieta
 /// (quita el parpadeo) y nada donde se mueve (sin estela). Sin luma (formato
 /// desconocido) se mezcla a medias.
+#[allow(dead_code)]
 fn smooth(value: &mut [f32], prev_luma: &mut [u8], mask: &[u8], luma: Option<&[u8]>) {
     for i in 0..value.len() {
         let weight = match luma {
@@ -164,63 +57,6 @@ fn smooth(value: &mut [f32], prev_luma: &mut [u8], mask: &[u8], luma: Option<&[u
         };
         value[i] += (mask[i] as f32 / 255.0 - value[i]) * weight;
     }
-}
-
-#[derive(Default)]
-struct LumaColumns {
-    frame_width: usize,
-    offsets: Vec<usize>,
-}
-
-impl LumaColumns {
-    fn for_grid(&mut self, frame_width: usize, grid_width: usize) -> &[usize] {
-        if self.frame_width != frame_width || self.offsets.len() != grid_width {
-            self.frame_width = frame_width;
-            self.offsets.clear();
-            self.offsets.extend((0..grid_width).map(|x| ((2 * x + 1) * frame_width / (2 * grid_width)).min(frame_width - 2)));
-        }
-        &self.offsets
-    }
-}
-
-/// Luma del frame en una rejilla de `w`×`h` (media de 2×2 píxeles, que reduce el
-/// ruido del sensor). Lee el plano Y de NV12 o los colores de BGRA.
-fn sample_luma(frame: &PixelBuffer, w: usize, h: usize, out: &mut Vec<u8>, columns: &mut LumaColumns) -> bool {
-    let (fw, fh) = (frame.width(), frame.height());
-    if fw < 2 || fh < 2 {
-        return false;
-    }
-    out.resize(w * h, 0);
-    let planar = frame.is_planar();
-    let bgra = frame.pixel_format() == kCVPixelFormatType_32BGRA;
-    let Some(lock) = frame.lock_read() else { return false };
-    let Some(plane) = lock.plane(0) else { return false };
-    let stride = plane.stride;
-    let bytes_per_pixel = if planar { 1 } else { 4 };
-    if !(planar || bgra) || stride < fw * bytes_per_pixel || plane.data.len() < (fh - 1) * stride + fw * bytes_per_pixel {
-        return false;
-    }
-    // Columnas de origen de cada punto de la rejilla: iguales en todas las filas.
-    let cols = columns.for_grid(fw, w);
-    let row = |fy: usize| plane.row(fy, fw * bytes_per_pixel);
-    for (y, out) in out.chunks_exact_mut(w).enumerate() {
-        let fy = ((2 * y + 1) * fh / (2 * h)).min(fh - 2);
-        let (top, bottom) = (row(fy), row(fy + 1));
-        if planar {
-            for (o, &fx) in out.iter_mut().zip(cols) {
-                let sum = top[fx] as u32 + top[fx + 1] as u32 + bottom[fx] as u32 + bottom[fx + 1] as u32;
-                *o = (sum / 4) as u8;
-            }
-        } else {
-            let luma = |px: &[u8]| (px[0] as u32 * 29 + px[1] as u32 * 150 + px[2] as u32 * 77) >> 8;
-            for (o, &fx) in out.iter_mut().zip(cols) {
-                let (a, b) = (&top[fx * 4..fx * 4 + 8], &bottom[fx * 4..fx * 4 + 8]);
-                let sum = luma(a) + luma(&a[4..]) + luma(b) + luma(&b[4..]);
-                *o = (sum / 4) as u8;
-            }
-        }
-    }
-    true
 }
 
 #[cfg(test)]
@@ -248,51 +84,6 @@ mod tests {
         smooth(&mut value, &mut luma, &[0], Some(&[160]));
         assert!(value[0] < 0.01, "estela: {}", value[0]);
         assert_eq!(luma[0], 160);
-    }
-
-    /// La rejilla de luma da exactamente lo mismo que muestrear píxel a píxel.
-    #[test]
-    fn luma_grid_matches_per_pixel_sampling() {
-        use objc2_core_video::kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-        let mut columns = LumaColumns::default();
-        for format in [kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange] {
-            let (fw, fh) = (643, 361);
-            let mut fresh = BufferPool::new(fw as u32, fh as u32, format, ColorMatrix::Bt709).unwrap().next_mut().unwrap();
-            let planar = format != kCVPixelFormatType_32BGRA;
-            let (bytes, stride) = {
-                let mut lock = fresh.lock().unwrap();
-                let plane = lock.plane_mut(0).unwrap();
-                let mut seed = 0x2545_f491_u32;
-                for byte in plane.data.iter_mut() {
-                    seed ^= seed << 13;
-                    seed ^= seed >> 17;
-                    seed ^= seed << 5;
-                    *byte = seed as u8;
-                }
-                (plane.data.to_vec(), plane.stride)
-            };
-            let frame = fresh.into_shared();
-            let at = |x: usize, y: usize| -> u32 {
-                if planar {
-                    bytes[y * stride + x] as u32
-                } else {
-                    let px = &bytes[y * stride + x * 4..];
-                    (px[0] as u32 * 29 + px[1] as u32 * 150 + px[2] as u32 * 77) >> 8
-                }
-            };
-            for (w, h) in [(256, 192), (512, 384), (97, 55)] {
-                let mut out = Vec::new();
-                assert!(sample_luma(&frame, w, h, &mut out, &mut columns));
-                for y in 0..h {
-                    let fy = ((2 * y + 1) * fh / (2 * h)).min(fh - 2);
-                    for x in 0..w {
-                        let fx = ((2 * x + 1) * fw / (2 * w)).min(fw - 2);
-                        let sum = at(fx, fy) + at(fx + 1, fy) + at(fx, fy + 1) + at(fx + 1, fy + 1);
-                        assert_eq!(out[y * w + x], (sum / 4) as u8, "{format:#x} {w}×{h} en ({x}, {y})");
-                    }
-                }
-            }
-        }
     }
 
     #[test]

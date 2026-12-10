@@ -1208,7 +1208,27 @@ impl SettingsView {
                             |m, on: &bool, _, cx| m.set_hide_notifications(*on, cx),
                         )),
                         cx,
-                    )),
+                    ))
+                    // En Windows no hay menú de la app: «Acerca de» (versión, licencia y
+                    // la atribución que exige NOTICE.md) se abre desde aquí.
+                    .child(
+                        h_flex()
+                            .gap_4()
+                            .py_1p5()
+                            .child(div().w(px(210.)).flex_none().text_sm().child(tr("Acerca de Onda", "About Onda")))
+                            .child(
+                                div().debug_selector(|| "about-open".into()).child(
+                                    Button::new("about-open")
+                                        .small()
+                                        .outline()
+                                        .label(tr("Versión y licencia", "Version and license"))
+                                        .on_click(|_, window, cx| {
+                                            window.close_dialog(cx);
+                                            super::about::open(window, cx);
+                                        }),
+                                ),
+                            ),
+                    ),
             )
             .child(div().pb_1().text_sm().font_semibold().child(tr("Botones del ratón", "Mouse buttons")))
             .child(

@@ -365,12 +365,18 @@ fn save_png(frame: Option<crate::engine::sys::PixelBuffer>, path: &str) {
         eprintln!("sin frame para {path}");
         return;
     };
-    objc2::rc::autoreleasepool(|_| {
-        match platform::ci::write_png(&frame, path) {
-            Ok(()) => println!("PNG {path}"),
-            Err(e) => eprintln!("no se pudo guardar {path}: {e}"),
-        }
-    });
+    let Some(image) = frame.read_bgra() else {
+        eprintln!("no se pudo leer el frame para {path}");
+        return;
+    };
+    let mut rgba = image.bgra.to_vec();
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    match image::save_buffer(path, &rgba, image.width, image.height, image::ExtendedColorType::Rgba8) {
+        Ok(()) => println!("PNG {path}"),
+        Err(e) => eprintln!("no se pudo guardar {path}: {e}"),
+    }
 }
 
 fn value_of_arg(args: &[String], flag: &str) -> Option<String> {

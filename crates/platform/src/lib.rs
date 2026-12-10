@@ -9,6 +9,10 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod aac;
+pub mod cv;
+pub mod input;
+pub mod net;
 pub mod process;
 pub mod sys;
 

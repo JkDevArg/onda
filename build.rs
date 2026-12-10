@@ -15,8 +15,8 @@ fn main() {
         let mut parts: Vec<&str> = version.split(['.', '-']).take(3).collect();
         parts.resize(3, "0");
         let commas = format!("{},0", parts.join(","));
-        let defines = [("ONDA_VERSION_COMMAS", commas), ("ONDA_VERSION_STR", format!("\"{version}\""))];
-        embed_resource::compile(dir.join("onda.rc"), embed_resource::ParamsMacrosAndIncludeDirs(defines.iter().map(|(k, v)| (*k, Some(v.as_str()))), [&dir]))
+        let defines = [format!("ONDA_VERSION_COMMAS={commas}"), format!("ONDA_VERSION_STR=\"{version}\"")];
+        embed_resource::compile(dir.join("onda.rc"), embed_resource::ParamsMacrosAndIncludeDirs(&defines, [&dir]))
             .manifest_required()
             .expect("no se pudo compilar resources/windows/onda.rc");
     }

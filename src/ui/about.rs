@@ -44,7 +44,7 @@ fn body(cx: &App) -> Div {
                         .child(trf!("Versión {} · por midudev", "Version {} · by midudev", env!("CARGO_PKG_VERSION"))),
                 ),
         )
-        .child(div().text_sm().font_semibold().child(ATTRIBUTION))
+        .child(div().debug_selector(|| "about-attribution".into()).text_sm().font_semibold().child(ATTRIBUTION))
         .child(div().text_sm().child("Copyright © 2026 Miguel Ángel Durán (midudev)"))
         .child(div().text_xs().text_color(theme.muted_foreground).child(tr(
             "Software libre: puedes redistribuirlo y modificarlo según la GNU General Public License versión 3, \
@@ -70,7 +70,7 @@ fn body(cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::ATTRIBUTION;
 
     #[test]
     fn about_has_attribution() {

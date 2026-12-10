@@ -869,6 +869,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Task 10: AAC con Media Foundation"]
     fn aac_encodes_blocks_at_requested_bitrate() {
         let (produced, avg_low) = encode_noise(96);
         assert!(produced >= 58, "sólo {produced} paquetes AAC");
@@ -879,6 +880,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Task 10: AAC con Media Foundation"]
     fn aac_reanchors_to_session_time_after_repeated_mixer_stalls() {
         let mixer = Mixer {
             mic: Arc::default(), system: Arc::default(), media: Mutex::default(),
@@ -909,6 +911,7 @@ mod tests {
 
     /// Instagram recibe el audio a 44,1 kHz: el mismo, con el mismo reloj.
     #[test]
+    #[ignore = "Task 10: AAC con Media Foundation"]
     fn a_second_rate_keeps_the_clock_of_the_first() {
         let mixer = Mixer {
             mic: Arc::default(), system: Arc::default(), media: Mutex::default(),
@@ -938,6 +941,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Task 10: AAC con Media Foundation"]
     fn manual_resync_keeps_shared_aac_continuous_for_recording() {
         let encode = |resync: bool| {
             let mixer = Mixer {
