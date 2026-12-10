@@ -1,4 +1,4 @@
-//! Estado de la GPU para la barra de estado: uso, dispositivo Metal, límites
+//! Estado de la GPU para la barra de estado: uso, dispositivo Direct3D 11, límites
 //! que impone macOS (temperatura, bajo consumo) y qué parte del pipeline se
 //! está haciendo de verdad en la GPU o, sin avisar, en la CPU.
 
@@ -6,15 +6,15 @@ use crate::config::EncoderKind;
 use crate::i18n::tr;
 use std::time::{Duration, Instant};
 
-/// Estado del compositor Metal.
+/// Estado del compositor (Direct3D 11).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Renderer {
     /// Todavía no se ha compuesto nada.
     #[default]
     Pending,
     /// Compone en la GPU con este dispositivo.
-    Metal { name: String, registry_id: u64 },
-    /// No se pudo crear el dispositivo Metal o compilar los shaders.
+    Direct3D { name: String, luid: i64 },
+    /// No se pudo crear el dispositivo Direct3D 11 o compilar los shaders.
     Failed,
 }
 
@@ -64,11 +64,11 @@ impl GpuSampler {
         let now = Instant::now();
         if !self.last.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(900)) {
             self.last = Some(now);
-            let registry_id = match renderer {
-                Renderer::Metal { registry_id, .. } => Some(*registry_id),
+            let luid = match renderer {
+                Renderer::Direct3D { luid, .. } => Some(*luid),
                 _ => None,
             };
-            self.utilization = device_utilization(registry_id);
+            self.utilization = device_utilization(luid);
             self.avg = match (self.avg, self.utilization) {
                 (Some(avg), Some(u)) => Some(avg + (u - avg) * 0.35),
                 (_, u) => u,
@@ -91,7 +91,7 @@ impl GpuSampler {
 
 /// «Device Utilization %» de las estadísticas del acelerador (IOAccelerator).
 /// Con varias GPU se queda con la del compositor; si no la encuentra, la más usada.
-fn device_utilization(_registry_id: Option<u64>) -> Option<f32> {
+fn device_utilization(_luid: Option<i64>) -> Option<f32> {
     // Fase 2: contadores «GPU Engine» de Windows.
     None
 }
@@ -141,13 +141,13 @@ pub fn diagnose(
             level: Level::Bad,
             title: tr("La composición no tiene GPU", "Compositing has no GPU").into(),
             why: tr(
-                "No se pudo crear el dispositivo Metal del compositor: la escena no se compone y el preview, la emisión y la grabación se quedan sin imagen.",
-                "Could not create the compositor's Metal device: the scene is not composited and the preview, stream and recording get no picture.",
+                "No se pudo crear el dispositivo Direct3D 11 del compositor: la escena no se compone y el preview, la emisión y la grabación se quedan sin imagen.",
+                "Could not create the compositor's Direct3D 11 device: the scene is not composited and the preview, stream and recording get no picture.",
             )
             .into(),
             fix: tr(
-                "Reinicia Onda y, si sigue igual, el Mac. En una máquina virtual, activa la aceleración gráfica (Metal).",
-                "Restart Onda and, if it persists, the Mac. In a virtual machine, turn on graphics acceleration (Metal).",
+                "Reinicia Onda y, si sigue igual, actualiza el controlador de la tarjeta gráfica. En una máquina virtual, activa la aceleración 3D.",
+                "Restart Onda and, if it persists, update the graphics driver. In a virtual machine, turn on 3D acceleration.",
             )
             .into(),
             action: None,
@@ -278,7 +278,7 @@ mod tests {
 
     fn metal() -> GpuStats {
         GpuStats {
-            renderer: Renderer::Metal { name: "Apple M3".into(), registry_id: 1 },
+            renderer: Renderer::Direct3D { name: "AMD Radeon RX 6600 XT".into(), luid: 1 },
             utilization: Some(30.),
             utilization_avg: Some(30.),
             ..GpuStats::default()

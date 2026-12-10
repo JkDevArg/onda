@@ -7,7 +7,7 @@
 
 use super::audio::{Mixer, SAMPLE_RATE};
 use super::capture::{CaptureKey, FrameSlot, MaskedSlot};
-use super::compositor::{Compositor, MetalResources, SourceFrame, Target};
+use super::compositor::{Compositor, GpuResources, SourceFrame, Target};
 use super::enhanced::{EnhancedState, Interleaver};
 use super::flv::{self, MediaPacket, StreamInfo};
 use super::gpu::{EncoderStatus, GpuSampler, GpuStats, Renderer};
@@ -1650,7 +1650,7 @@ impl RenderScene {
     }
 }
 
-/// Encola todos los pases del lienzo en Metal (`commit`) sin bloquear la CPU aún.
+/// Envía todos los pases del lienzo a la GPU sin bloquear la CPU aún.
 fn submit_scene(
     comp: &mut Compositor,
     scene: &RenderScene,
@@ -1745,20 +1745,20 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
     // tick despierta ~2 ms tarde por la holgura de temporizadores de macOS.
     platform::process::set_thread_qos(platform::process::ThreadQos::UserInteractive);
     // Prepara los pipelines una vez, antes de poner en marcha el reloj.
-    // El vertical comparte Metal y sólo reserva sus buffers cuando se usa.
-    let metal = loop {
+    // El vertical comparte la GPU y sólo reserva sus buffers cuando se usa.
+    let gpu = loop {
         let Some(inner) = weak.upgrade() else { return };
         if !inner.running.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(metal) = platform::with_pool(MetalResources::prepare) {
-            break metal;
+        if let Some(gpu) = platform::with_pool(GpuResources::prepare) {
+            break gpu;
         }
         *inner.renderer.lock() = Renderer::Failed;
         drop(inner);
         std::thread::sleep(Duration::from_millis(500));
     };
-    let mut comps = [Compositor::new(metal.clone()), Compositor::new(metal)];
+    let mut comps = [Compositor::new(gpu.clone()), Compositor::new(gpu)];
     let [main_comp, vertical_comp] = &mut comps;
     vertical_comp.share_images(main_comp);
     if let Some(inner) = weak.upgrade() {
@@ -1941,7 +1941,7 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
             }
             let mut submitted: [Submitted; 2] = [Submitted::None, Submitted::None];
 
-            // Fase 1: preparar y enviar (`commit`) ambos lienzos a Metal sin esperar,
+            // Fase 1: preparar y enviar ambos lienzos a la GPU sin esperar,
             // de modo que la GPU encadene el vertical detrás del principal sin huecos.
             for canvas in Canvas::ALL {
                 let i = ix(canvas);

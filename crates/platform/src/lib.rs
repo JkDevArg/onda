@@ -11,6 +11,7 @@
 
 pub mod aac;
 pub mod capture;
+pub mod compose;
 pub mod cv;
 pub mod d3d;
 pub mod input;

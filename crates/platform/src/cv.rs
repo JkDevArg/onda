@@ -73,6 +73,7 @@ struct Inner {
     format: PixelFormat,
     matrix: ColorMatrix,
     texture: ID3D11Texture2D,
+    views: std::sync::OnceLock<crate::compose::Views>,
 }
 
 /// Un frame. Clonarlo es barato (comparte la textura).
@@ -124,7 +125,7 @@ impl PixelBuffer {
         unsafe { gpu().device.CreateTexture2D(&desc, None, Some(&mut texture)) }
             .map_err(|e| log::warn!("No se pudo crear una textura {width}×{height} {format:?}: {e}"))
             .ok()?;
-        Some(PixelBuffer(Arc::new(Inner { width, height, format, matrix, texture: texture? })))
+        Some(PixelBuffer(Arc::new(Inner { width, height, format, matrix, texture: texture?, views: Default::default() })))
     }
 
     /// Envuelve una textura de la GPU compartida (salidas del compositor, captura).
@@ -133,7 +134,14 @@ impl PixelBuffer {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: `desc` es un puntero de salida local.
         unsafe { texture.GetDesc(&mut desc) };
-        PixelBuffer(Arc::new(Inner { width: desc.Width as usize, height: desc.Height as usize, format, matrix, texture }))
+        PixelBuffer(Arc::new(Inner {
+            width: desc.Width as usize,
+            height: desc.Height as usize,
+            format,
+            matrix,
+            texture,
+            views: Default::default(),
+        }))
     }
 
     pub fn width(&self) -> usize {
@@ -176,6 +184,17 @@ impl PixelBuffer {
         self.0.texture.as_raw() as usize
     }
 
+    /// Un plano del frame listo para leer en un shader: el BGRA o la máscara
+    /// (0), o en un NV12 la luma (0) y el croma (1).
+    pub fn plane(&self, index: usize) -> Option<crate::compose::Texture> {
+        self.views().plane(index)
+    }
+
+    /// Vistas del frame para el compositor (se crean la primera vez).
+    pub(crate) fn views(&self) -> &crate::compose::Views {
+        self.0.views.get_or_init(|| crate::compose::Views::new(&self.0.texture, self.0.format, self.0.width, self.0.height))
+    }
+
     /// Crea un frame BGRA a partir de bytes (`width * height * 4`).
     pub fn from_bgra(width: u32, height: u32, bgra: &[u8]) -> Option<PixelBuffer> {
         let (w, h) = (width as usize, height as usize);
@@ -193,6 +212,7 @@ impl PixelBuffer {
             format: PixelFormat::Bgra8,
             matrix: ColorMatrix::Bt709,
             texture: texture?,
+            views: Default::default(),
         })))
     }
 
