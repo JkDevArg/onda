@@ -782,6 +782,60 @@ fn has_parameter_sets(annexb: &[u8]) -> bool {
     sps && pps
 }
 
+/// Lo que Media Foundation ve en un MP4 (para verificar grabaciones).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mp4Probe {
+    pub duration_ms: u64,
+    pub video_frames: u64,
+    pub width: u32,
+    pub height: u32,
+    pub has_audio: bool,
+}
+
+/// Abre `path` con el lector de fuentes de Media Foundation y cuenta sus frames de vídeo.
+pub fn probe_mp4(path: &std::path::Path) -> anyhow::Result<Mp4Probe> {
+    use anyhow::Context;
+    startup()?;
+    let probe = || -> anyhow::Result<Mp4Probe> {
+        let url = windows::core::HSTRING::from(path.as_os_str());
+        // SAFETY: llamadas COM con argumentos válidos; el lector vive en este hilo (MTA).
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(&url, None)?;
+            let source = MF_SOURCE_READER_MEDIASOURCE.0 as u32;
+            let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            let audio = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+            let duration = reader.GetPresentationAttribute(source, &MF_PD_DURATION)?;
+            let duration_100ns = duration.Anonymous.Anonymous.Anonymous.uhVal;
+            let has_audio = reader.GetCurrentMediaType(audio).is_ok();
+            let kind = reader.GetCurrentMediaType(video).context("sin pista de vídeo")?;
+            let size = kind.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            // Solo el vídeo, comprimido: contar muestras no necesita decodificar.
+            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            reader.SetStreamSelection(video, true)?;
+            let mut video_frames = 0u64;
+            loop {
+                let mut flags = 0u32;
+                let mut sample = None;
+                reader.ReadSample(video, 0, None, Some(&mut flags), None, Some(&mut sample))?;
+                if sample.is_some() {
+                    video_frames += 1;
+                }
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    break;
+                }
+            }
+            Ok(Mp4Probe {
+                duration_ms: duration_100ns / 10_000,
+                video_frames,
+                width: (size >> 32) as u32,
+                height: size as u32,
+                has_audio,
+            })
+        }
+    };
+    probe().with_context(|| format!("no se pudo leer {}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,5 +921,12 @@ mod tests {
         out.extend(encoder.poll());
         let keys: Vec<i64> = out.iter().filter(|f| f.keyframe).map(|f| f.pts_100ns / 333_333).collect();
         assert_eq!(keys, [0, 10], "{}", encoder.name());
+    }
+
+    #[test]
+    fn probe_mp4_fails_on_a_missing_file() {
+        let missing = std::env::temp_dir().join("onda-no-existe-7f3a.mp4");
+        let err = probe_mp4(&missing).unwrap_err();
+        assert!(format!("{err:#}").contains("onda-no-existe-7f3a.mp4"), "{err:#}");
     }
 }

@@ -2201,7 +2201,6 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
 
 #[cfg(test)]
 #[test]
-#[ignore = "Tasks 6 y 10: codificadores de Media Foundation"]
 fn recording_quality_uses_dedicated_high_bitrate_encoder_and_releases_cleanly() {
     use crate::config::{RecordCodec, RecordQuality};
     let files = tempfile::tempdir().unwrap();
@@ -2244,6 +2243,33 @@ fn recording_quality_uses_dedicated_high_bitrate_encoder_and_releases_cleanly() 
         assert!(path.metadata().unwrap().len() > 0);
         engine.shutdown();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn recordings_are_mp4_files_media_foundation_can_read() {
+    let files = tempfile::tempdir().unwrap();
+    let mut cfg = Config::default();
+    cfg.audio.mic_enabled = false;
+    cfg.audio.system_enabled = false;
+    cfg.video.width = 1280;
+    cfg.video.height = 720;
+    cfg.video.fps = 30;
+    cfg.output.video_bitrate_kbps = 2500;
+    cfg.output.record_dir = files.path().to_str().unwrap().to_owned();
+    let (engine, _preview) = Engine::new(&cfg);
+    let path = engine.start_record(&cfg).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    engine.stop_record();
+    engine.wait_for_outputs();
+    assert!(engine.stats().record_error.is_none());
+    engine.shutdown();
+
+    let probe = platform::mf::probe_mp4(&path).unwrap();
+    assert_eq!((probe.width, probe.height), (1280, 720));
+    assert!((1800..=2800).contains(&probe.duration_ms), "{probe:?}");
+    assert!(probe.video_frames >= 54, "{probe:?}");
+    assert!(probe.has_audio, "{probe:?}");
 }
 
 #[cfg(test)]

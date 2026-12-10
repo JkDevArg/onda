@@ -49,7 +49,6 @@ fn open_shell(cx: &mut TestAppContext, config: Config) -> (AnyWindowHandle, Enti
 }
 
 #[gpui_kit::test]
-#[ignore = "Tasks 6 y 10: emitir necesita los codificadores"]
 fn quit_can_be_cancelled_during_a_stream_and_recording(cx: &mut TestAppContext) {
     let mut config = test_config();
     config.output.record_dir = Config::path().parent().unwrap().to_string_lossy().into_owned();
@@ -143,7 +142,6 @@ fn dock_repaints_only_what_changes(cx: &mut TestAppContext) {
 /// destinos y controles), no escenas, fuentes, mezclador ni lo que sólo sigue a
 /// la app (Ajustes, editor de fuente…).
 #[gpui_kit::test]
-#[ignore = "Tasks 6 y 10: emitir necesita los codificadores"]
 fn live_tick_only_rebuilds_the_live_stats(cx: &mut TestAppContext) {
     let mut config = test_config();
     let dest = config.destinations.iter_mut().find(|d| d.platform == Platform::Instagram).unwrap();
@@ -697,7 +695,7 @@ fn gpu_panel_explains_and_fixes(cx: &mut TestAppContext) {
 /// Los fps de la barra de estado son un botón con menú: cambian los del
 /// lienzo, salvo mientras se graba, y el modo ahorro del preview.
 #[gpui_kit::test]
-#[ignore = "Tasks 6 y 10: emitir necesita los codificadores (y los selectores de depuración sólo existen en debug)"]
+#[cfg_attr(not(debug_assertions), ignore = "los selectores de depuración sólo existen en debug")]
 fn status_bar_fps_menu_changes_the_frame_rate(cx: &mut TestAppContext) {
     let mut config = test_config();
     config.output.record_dir = Config::path().parent().unwrap().to_string_lossy().into_owned();
@@ -756,7 +754,7 @@ fn status_bar_numbers_keep_their_width(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-#[ignore = "Tasks 6 y 10: emitir necesita los codificadores (y los selectores de depuración sólo existen en debug)"]
+#[cfg_attr(not(debug_assertions), ignore = "los selectores de depuración sólo existen en debug")]
 fn resync_button_realigns_a_running_broadcast_twice(cx: &mut TestAppContext) {
     use crate::config::Destination;
     use std::time::{Duration, Instant};

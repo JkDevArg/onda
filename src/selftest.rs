@@ -356,6 +356,18 @@ pub fn run(args: &[String]) -> i32 {
         return 1;
     }
     println!("ARCHIVO {}", path.display());
+    let probe = match platform::mf::probe_mp4(&path) {
+        Ok(probe) => probe,
+        Err(e) => {
+            eprintln!("FALLO MP4: {e:#}");
+            return 1;
+        }
+    };
+    println!("MP4 {probe:?}");
+    if let Err(e) = verify_recording(&probe, (width, height), fps, secs) {
+        eprintln!("FALLO MP4: {e}");
+        return 1;
+    }
     0
 }
 
@@ -411,4 +423,46 @@ fn probe_platforms() -> i32 {
         println!("{:<10} {server}\n           {outcome} [{} ms]", platform.label(), started.elapsed().as_millis());
     }
     (failures > 0) as i32
+}
+
+/// Comprueba que la grabación dura lo pedido, tiene sus frames y el tamaño del lienzo.
+fn verify_recording(probe: &platform::mf::Mp4Probe, size: (u32, u32), fps: u32, secs: u64) -> Result<(), String> {
+    let wanted_ms = secs * 1000;
+    if probe.duration_ms * 10 < wanted_ms * 9 {
+        return Err(format!("duración {} ms < 90 % de {wanted_ms} ms", probe.duration_ms));
+    }
+    let wanted_frames = u64::from(fps) * secs;
+    if probe.video_frames * 10 < wanted_frames * 9 {
+        return Err(format!("{} frames < 90 % de {wanted_frames}", probe.video_frames));
+    }
+    if (probe.width, probe.height) != size {
+        return Err(format!("tamaño {}x{} en vez de {}x{}", probe.width, probe.height, size.0, size.1));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_recording;
+    use platform::mf::Mp4Probe;
+
+    fn probe(duration_ms: u64, video_frames: u64, width: u32, height: u32) -> Mp4Probe {
+        Mp4Probe { duration_ms, video_frames, width, height, has_audio: true }
+    }
+
+    #[test]
+    fn a_complete_recording_passes() {
+        assert_eq!(verify_recording(&probe(20_000, 600, 1280, 720), (1280, 720), 30, 20), Ok(()));
+        assert_eq!(verify_recording(&probe(18_000, 540, 1280, 720), (1280, 720), 30, 20), Ok(()));
+    }
+
+    #[test]
+    fn short_sparse_or_resized_recordings_fail() {
+        let err = verify_recording(&probe(17_900, 600, 1280, 720), (1280, 720), 30, 20).unwrap_err();
+        assert!(err.contains("duración"), "{err}");
+        let err = verify_recording(&probe(20_000, 539, 1280, 720), (1280, 720), 30, 20).unwrap_err();
+        assert!(err.contains("frames"), "{err}");
+        let err = verify_recording(&probe(20_000, 600, 1920, 1080), (1280, 720), 30, 20).unwrap_err();
+        assert!(err.contains("tamaño"), "{err}");
+    }
 }

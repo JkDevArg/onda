@@ -644,7 +644,6 @@ pub(super) mod tests {
     /// De punta a punta: motor real (compositor + VideoToolbox) enviando tres
     /// calidades por una conexión multipista a un servidor RTMP local.
     #[test]
-    #[ignore = "Task 10 (AAC; el vídeo ya codifica); Twitch Enhanced queda fuera del port"]
     fn multitrack_end_to_end() {
         let config = stream_config();
         let (engine, _preview) = Engine::new(&config);
@@ -713,7 +712,8 @@ pub(super) mod tests {
                         let (track, header, keyframe, fourcc) = parse_video(&msg.payload);
                         let t = track as usize;
                         assert!(t < 3, "pista {t}");
-                        assert_eq!(&fourcc, if t == 2 { b"hvc1" } else { b"avc1" }, "códec de la pista {t}");
+                        // En Windows la pista HEVC también sale en H.264 (no hay HEVC en el port).
+                        assert_eq!(&fourcc, b"avc1", "códec de la pista {t}");
                         if header {
                             seen_header[t] = true;
                             continue;
@@ -847,7 +847,6 @@ pub(super) mod tests {
 
     /// Si Twitch no da configuración, Twitch emite como cualquier otro destino.
     #[test]
-    #[ignore = "Task 10 (AAC; el vídeo ya codifica); Twitch Enhanced queda fuera del port"]
     fn fallback_to_regular_stream() {
         let config = stream_config();
         let (engine, _preview) = Engine::new(&config);
@@ -870,7 +869,6 @@ pub(super) mod tests {
     /// Si el lienzo principal supera el máximo de Twitch, el respaldo no le
     /// manda esos 10 Mbps: usa un codificador H.264 propio a su máximo.
     #[test]
-    #[ignore = "Task 10 (AAC; el vídeo ya codifica); Twitch Enhanced queda fuera del port"]
     fn fallback_caps_twitch_bitrate_with_its_own_encoder() {
         let mut config = stream_config();
         config.output.video_bitrate_kbps = 10_000;
@@ -904,7 +902,6 @@ pub(super) mod tests {
     /// Con fuentes que sólo salen en Twitch, el respaldo no comparte el
     /// codificador del lienzo aunque quepa: sólo el suyo recibe esas fuentes.
     #[test]
-    #[ignore = "Task 10 (AAC; el vídeo ya codifica); Twitch Enhanced queda fuera del port"]
     fn fallback_keeps_its_own_encoder_for_twitch_only_sources() {
         let mut config = stream_config();
         config.output.video_bitrate_kbps = 4_000;
@@ -939,7 +936,6 @@ pub(super) mod tests {
     /// Kick no admite los 10 Mbps del lienzo: al sumarlo en pleno directo baja
     /// el bitrate, y el dinámico no lo vuelve a subir.
     #[test]
-    #[ignore = "Task 10 (AAC; el vídeo ya codifica); Twitch Enhanced queda fuera del port"]
     fn adding_kick_mid_stream_lowers_the_canvas_bitrate() {
         let mut config = stream_config();
         config.output.video_bitrate_kbps = 10_000;
@@ -969,7 +965,6 @@ pub(super) mod tests {
     /// Si la conexión de Enhanced Broadcasting agota sus reintentos, se vuelve a
     /// pedir la configuración y se conecta de nuevo (aquí, a otro servidor).
     #[test]
-    #[ignore = "Task 10 (AAC; el vídeo ya codifica); Twitch Enhanced queda fuera del port"]
     fn exhausted_enhanced_connection_is_rebuilt_with_a_new_config() {
         let mut config = stream_config();
         config.output.max_reconnect_attempts = 1;
@@ -1027,7 +1022,6 @@ pub(super) mod tests {
 
     /// En modo prueba, Twitch recibe la clave con `bandwidthtest=true`.
     #[test]
-    #[ignore = "Task 10 (AAC; el vídeo ya codifica); Twitch Enhanced queda fuera del port"]
     fn test_mode_key_reaches_server() {
         let mut config = stream_config();
         let (port, rx) = fake_server();
