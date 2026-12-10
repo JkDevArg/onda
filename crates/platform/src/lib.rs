@@ -10,7 +10,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod aac;
+pub mod capture;
 pub mod cv;
+pub mod d3d;
 pub mod input;
 pub mod net;
 pub mod process;
