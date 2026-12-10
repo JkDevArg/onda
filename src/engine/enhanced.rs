@@ -486,7 +486,8 @@ mod tests {
         assert_eq!(plan.tracks[1].kind, EncoderKind::HevcHardware);
         assert_eq!((plan.tracks[1].canvas, plan.tracks[1].divisor), (Canvas::Vertical, 2));
         assert_eq!(plan.total_kbps(), 12_500);
-        assert_eq!(plan.summary(), "1080p H.264 · 1080p HEVC");
+        // En Windows la pista HEVC sale en H.264 (ver `EncoderKind::is_hevc`).
+        assert_eq!(plan.summary(), "1080p H.264 · 1080p H.264");
     }
 
     #[test]

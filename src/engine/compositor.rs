@@ -1052,7 +1052,15 @@ impl Compositor {
     /// ahí y, sin ella, las líneas finas y el texto salen con moiré y parpadean
     /// al moverse. Sale en la GPU, en el mismo envío, antes de dibujar.
     fn reduce_strong_downscales(&mut self, prepared: &mut [PreparedLayer]) {
-        let mut used = vec![false; self.reduced_pool.len()];
+        reduce_layers(self.gpu.composer, &mut self.reduced_pool, prepared);
+    }
+}
+
+/// Ver [`Compositor::reduce_strong_downscales`]. `pool` guarda las texturas
+/// reducidas entre frames.
+fn reduce_layers(composer: &Composer, reduced_pool: &mut Vec<Scratch>, prepared: &mut [PreparedLayer]) {
+    {
+        let mut used = vec![false; reduced_pool.len()];
         for (uniforms, tex0, tex1, _) in prepared.iter_mut() {
             for slot in [tex0, tex1] {
                 let Some(texture) = slot.as_ref() else { continue };
@@ -1062,7 +1070,7 @@ impl Compositor {
                 }
                 let kind = texture.kind();
                 let (w, h) = (texture.width().div_ceil(n), texture.height().div_ceil(n));
-                let free = self.reduced_pool.iter().enumerate().position(|(i, r)| {
+                let free = reduced_pool.iter().enumerate().position(|(i, r)| {
                     let r = r.texture();
                     !used[i] && r.kind() == kind && (r.width(), r.height()) == (w, h)
                 });
@@ -1070,24 +1078,68 @@ impl Compositor {
                     Some(ix) => ix,
                     None => {
                         let Some(created) = Scratch::new(kind, w, h) else { continue };
-                        self.reduced_pool.push(created);
+                        reduced_pool.push(created);
                         used.push(false);
-                        self.reduced_pool.len() - 1
+                        reduced_pool.len() - 1
                     }
                 };
                 used[ix] = true;
-                let reduced = &self.reduced_pool[ix];
-                if self.gpu.composer.reduce(texture, reduced, n) {
+                let reduced = &reduced_pool[ix];
+                if composer.reduce(texture, reduced, n) {
                     *slot = Some(reduced.texture().clone());
                 }
             }
         }
         // Se conservan las usadas ahora y, de las demás, las más recientes.
-        while self.reduced_pool.len() > REDUCED_POOL_MAX {
+        while reduced_pool.len() > REDUCED_POOL_MAX {
             let Some(ix) = used.iter().position(|u| !u) else { break };
-            self.reduced_pool.remove(ix);
+            reduced_pool.remove(ix);
             used.remove(ix);
         }
+    }
+}
+
+/// Escala frames NV12 del lienzo al tamaño de una calidad de Twitch Enhanced,
+/// con el mismo filtrado que el compositor (reducción por bloques y Lanczos).
+pub struct FrameScaler {
+    composer: &'static Composer,
+    pool: BufferPool,
+    reduced: Vec<Scratch>,
+}
+
+impl FrameScaler {
+    pub fn new(width: u32, height: u32) -> Option<Self> {
+        let composer = platform::compose::composer().ok()?;
+        let pool = BufferPool::new(width, height, PixelFormat::Nv12Video, ColorMatrix::Bt709)?;
+        Some(Self { composer, pool, reduced: Vec::new() })
+    }
+
+    /// `src` escalado a este tamaño (NV12 BT.709, rango de vídeo), ya dibujado en la GPU.
+    pub fn scale(&mut self, src: &PixelBuffer) -> Option<PixelBuffer> {
+        let dst = self.pool.next()?;
+        let format = Format::Nv12 { matrix: ColorMatrix::Bt709, video_range: true };
+        let mut uniforms = LayerUniforms {
+            rect: [-1.0, 1.0, 1.0, -1.0],
+            color: [0.0; 4],
+            decode: [0.0, 1.0, 1.0, 1.0],
+            region: FULL_REGION,
+            modes: [0, 1, 0, format.flags()],
+            shape: [0.0; 4],
+            quad: [dst.width() as f32, dst.height() as f32, 0.0, 0.0],
+            border: [0.0; 4],
+            fx: [0; 4],
+        };
+        set_nv12(&mut uniforms, src.is_bt601(), src.format() == PixelFormat::Nv12Video);
+        let mut prepared: Vec<PreparedLayer> = vec![(uniforms, Some(src.plane(0)?), Some(src.plane(1)?), None)];
+        reduce_layers(self.composer, &mut self.reduced, &mut prepared);
+        let draw: Vec<DrawLayer<'_>> = prepared
+            .iter()
+            .map(|(uniforms, t0, t1, t2)| DrawLayer { uniforms: *uniforms, textures: [t0.as_ref(), t1.as_ref(), t2.as_ref()] })
+            .collect();
+        if !self.composer.draw(&dst, format.background(0), &draw) {
+            return None;
+        }
+        self.composer.fence()?.wait().then_some(dst)
     }
 }
 

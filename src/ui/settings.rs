@@ -1059,8 +1059,7 @@ impl SettingsView {
         );
         let app: &App = cx;
         let codec_name = match codec {
-            RecordCodec::Hevc => "HEVC",
-            RecordCodec::H264 => "H.264",
+            RecordCodec::Hevc | RecordCodec::H264 => "H.264",
         };
         let summary = match quality {
             RecordQuality::High => trf!(

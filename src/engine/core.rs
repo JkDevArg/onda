@@ -2189,7 +2189,8 @@ fn recording_quality_uses_dedicated_high_bitrate_encoder_and_releases_cleanly() 
     use crate::config::{RecordCodec, RecordQuality};
     let files = tempfile::tempdir().unwrap();
     for (codec, expected_kind) in [
-        (RecordCodec::Hevc, EncoderKind::HevcHardware),
+        // En Windows las dos graban en H.264.
+        (RecordCodec::Hevc, EncoderKind::H264Hardware),
         (RecordCodec::H264, EncoderKind::H264Hardware),
     ] {
         let mut cfg = Config::default();
@@ -2211,7 +2212,7 @@ fn recording_quality_uses_dedicated_high_bitrate_encoder_and_releases_cleanly() 
             assert!(session.pipelines[0].is_none(), "no crea pipeline de emisión sólo por grabar");
             let rec = session.recording.as_ref().expect("codificador dedicado de grabación");
             assert_eq!(rec.kind, expected_kind);
-            assert_eq!(rec.info.hevc, codec == RecordCodec::Hevc);
+            assert!(!rec.info.hevc);
             assert_eq!(rec.info.video_kbps, RecordQuality::High.bitrate_kbps(1280, 720, 30).unwrap());
             assert!(rec.info.video_kbps > cfg.output.video_bitrate_kbps);
             assert!(rec.governor.is_none(), "el bitrate dinámico de red no debe degradar la grabación");

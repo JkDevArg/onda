@@ -242,28 +242,30 @@ impl Destination {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EncoderKind {
-    /// H.264 por hardware (VideoToolbox, Apple Silicon / Intel QSV).
+    /// H.264 por hardware (Media Foundation: el MFT de la GPU).
     H264Hardware,
-    /// H.264 por software (VideoToolbox, sin aceleración).
+    /// H.264 por software (Media Foundation, en la CPU).
     H264Software,
-    /// HEVC por hardware (Enhanced RTMP; sólo algunas plataformas).
+    /// HEVC por hardware. En Windows todavía no: se codifica como `H264Hardware`
+    /// (se conserva para leer configuraciones e importaciones que lo piden).
     HevcHardware,
 }
 
 impl EncoderKind {
-    pub const ALL: [EncoderKind; 3] =
-        [EncoderKind::H264Hardware, EncoderKind::H264Software, EncoderKind::HevcHardware];
+    pub const ALL: [EncoderKind; 2] = [EncoderKind::H264Hardware, EncoderKind::H264Software];
 
     pub fn label(self) -> &'static str {
         match self {
-            EncoderKind::H264Hardware => "Apple VT H.264 (hardware)",
-            EncoderKind::H264Software => "Apple VT H.264 (software)",
-            EncoderKind::HevcHardware => "Apple VT HEVC (hardware, Enhanced RTMP)",
+            EncoderKind::H264Hardware => "Media Foundation H.264 (hardware)",
+            EncoderKind::H264Software => "Media Foundation H.264 (software)",
+            EncoderKind::HevcHardware => "Media Foundation H.264 (HEVC aún no disponible en Windows)",
         }
     }
 
+    /// ¿Sale en HEVC? En Windows nunca, de momento: `HevcHardware` se codifica
+    /// en H.264 y así lo declaran el FLV, el MP4 y la interfaz.
     pub fn is_hevc(self) -> bool {
-        matches!(self, EncoderKind::HevcHardware)
+        false
     }
 }
 
@@ -354,27 +356,26 @@ impl RecordQuality {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordCodec {
-    /// HEVC (H.265) por hardware: mejor definición en texto y archivos más pequeños.
-    #[default]
+    /// HEVC (H.265). En Windows todavía no: se graba en H.264.
     Hevc,
     /// H.264 por hardware: máxima compatibilidad en cualquier reproductor o app.
+    #[default]
     H264,
 }
 
 impl RecordCodec {
-    pub const ALL: [RecordCodec; 2] = [RecordCodec::Hevc, RecordCodec::H264];
+    pub const ALL: [RecordCodec; 1] = [RecordCodec::H264];
 
     pub fn label(self) -> &'static str {
         match self {
-            RecordCodec::Hevc => tr("HEVC (H.265, recomendado)", "HEVC (H.265, recommended)"),
+            RecordCodec::Hevc => tr("H.264 (HEVC aún no disponible en Windows)", "H.264 (HEVC not yet available on Windows)"),
             RecordCodec::H264 => tr("H.264 (máxima compatibilidad)", "H.264 (maximum compatibility)"),
         }
     }
 
     pub fn encoder_kind(self) -> EncoderKind {
         match self {
-            RecordCodec::Hevc => EncoderKind::HevcHardware,
-            RecordCodec::H264 => EncoderKind::H264Hardware,
+            RecordCodec::Hevc | RecordCodec::H264 => EncoderKind::H264Hardware,
         }
     }
 }
@@ -526,7 +527,7 @@ impl Default for OutputSettings {
             audio_bitrate_kbps: 160,
             record_dir,
             record_quality: RecordQuality::High,
-            record_codec: RecordCodec::Hevc,
+            record_codec: RecordCodec::H264,
             auto_reconnect: true,
             // ≈10 minutos de reintentos (ver `output::retry_delay`).
             max_reconnect_attempts: 60,

@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod avc;
 pub mod browser;
 pub mod capture;
 pub mod compositor;

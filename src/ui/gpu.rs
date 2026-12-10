@@ -204,13 +204,12 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
 
 fn encoder_name(kind: EncoderKind, status: Option<&EncoderStatus>) -> String {
     let base = match kind {
-        EncoderKind::H264Hardware => "VideoToolbox H.264",
-        EncoderKind::HevcHardware => "VideoToolbox HEVC",
-        EncoderKind::H264Software => tr("VideoToolbox H.264 por software (CPU)", "VideoToolbox H.264 software (CPU)"),
+        EncoderKind::H264Hardware | EncoderKind::HevcHardware => "Media Foundation H.264",
+        EncoderKind::H264Software => tr("Media Foundation H.264 por software (CPU)", "Media Foundation H.264 software (CPU)"),
     };
     match (kind, status.and_then(|s| s.hardware)) {
         (EncoderKind::H264Software, _) => base.into(),
-        (_, Some(true)) => format!("{base} · hardware (Media Engine)"),
+        (_, Some(true)) => format!("{base} · hardware (GPU)"),
         (_, Some(false)) => trf!("{base} · ¡en la CPU!", "{base} · on the CPU!"),
         (_, None) => format!("{base} · hardware"),
     }
