@@ -170,6 +170,7 @@ impl PixelBuffer {
     }
 
     /// Puntero COM de la textura: identifica la memoria de GPU que usa el frame.
+    #[cfg(test)]
     pub(crate) fn texture_ptr(&self) -> usize {
         self.0.texture.as_raw() as usize
     }
