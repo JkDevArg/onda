@@ -352,6 +352,9 @@ struct Inner {
     last_record_error: Mutex<Arc<Mutex<Option<String>>>>,
     render_fps_x100: AtomicU32,
     frames_lagged: AtomicU64,
+    /// Instante real en que el compositor empezó cada frame (para medir el jitter).
+    #[cfg(test)]
+    tick_wakes: Mutex<Vec<Instant>>,
     running: AtomicBool,
     cpu: Mutex<CpuSampler>,
     gpu: Mutex<GpuSampler>,
@@ -562,6 +565,8 @@ impl Engine {
             last_record_error: Default::default(),
             render_fps_x100: AtomicU32::new(0),
             frames_lagged: AtomicU64::new(0),
+            #[cfg(test)]
+            tick_wakes: Mutex::new(Vec::new()),
             running: AtomicBool::new(true),
             cpu: Mutex::new(CpuSampler::default()),
             gpu: Mutex::new(GpuSampler::default()),
@@ -1744,6 +1749,8 @@ fn time_stage<T>(enabled: bool, elapsed: &mut Duration, work: impl FnOnce() -> T
 /// muchos monitores externos se desconectan y paran la captura).
 struct LiveActivity {
     _activity: platform::process::KeepAwake,
+    /// Los codificadores de hardware esperan con la granularidad del reloj.
+    _timer: platform::process::FineTimer,
     keeps_display: bool,
 }
 
@@ -1751,13 +1758,16 @@ impl LiveActivity {
     fn start(keep_display: bool) -> Self {
         // En Windows se mantienen despiertos equipo y pantalla mientras se emite.
         let activity = platform::process::KeepAwake::begin("Grabación o transmisión en curso");
-        Self { _activity: activity, keeps_display: keep_display }
+        // Con la ventana tapada o minimizada Windows ignoraría el reloj fino.
+        platform::process::disable_power_throttling();
+        Self { _activity: activity, _timer: platform::process::FineTimer::begin(), keeps_display: keep_display }
     }
 }
 
 fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
-    // Cada frame tiene plazo: sin QoS interactiva el `sleep` hasta el siguiente
-    // tick despierta ~2 ms tarde por la holgura de temporizadores de macOS.
+    // Cada frame tiene plazo: MMCSS "Games" para que el hilo despierte a tiempo
+    // con el sistema cargado. El `sleep` de std ya usa en Windows un temporizador
+    // de alta resolución (medido en `compositor_tick_jitter_60fps`).
     platform::process::set_thread_qos(platform::process::ThreadQos::UserInteractive);
     // Prepara los pipelines una vez, antes de poner en marcha el reloj.
     // El vertical comparte la GPU y sólo reserva sus buffers cuando se usa.
@@ -1885,6 +1895,8 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
         if skipped > 0 {
             inner.frames_lagged.fetch_add(skipped, Ordering::Relaxed);
         }
+        #[cfg(test)]
+        inner.tick_wakes.lock().push(now);
         frame_index += skipped;
 
         let (transition, transition_ended) = inner.transition_progress();
@@ -2270,6 +2282,89 @@ fn recordings_are_mp4_files_media_foundation_can_read() {
     assert!((1800..=2800).contains(&probe.duration_ms), "{probe:?}");
     assert!(probe.video_frames >= 54, "{probe:?}");
     assert!(probe.has_audio, "{probe:?}");
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "hw"]
+fn compositor_tick_jitter_60fps() {
+    let mut cfg = Config::default();
+    cfg.audio.mic_enabled = false;
+    cfg.audio.system_enabled = false;
+    cfg.video.width = 1280;
+    cfg.video.height = 720;
+    cfg.video.fps = 60;
+    cfg.video.eco_preview = false;
+    cfg.active_scene_mut().sources = vec![Source::new("Fondo", SourceKind::Color { rgb: 0x3366CC }, (1280, 720))];
+    let (engine, _preview) = Engine::new(&cfg);
+    engine.set_scene(cfg.active_scene());
+    engine.set_preview_size(Canvas::Main, 320, 180);
+    // Arranque (GPU, primeros frames) fuera de la medida.
+    let warmup = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < warmup {
+        engine.preview_seen();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    engine.inner.tick_wakes.lock().clear();
+    let lagged_before = engine.stats().frames_lagged;
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        engine.preview_seen();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let wakes = std::mem::take(&mut *engine.inner.tick_wakes.lock());
+    let lagged = engine.stats().frames_lagged - lagged_before;
+    engine.shutdown();
+
+    let nominal = 1_000_000.0 / 60.0;
+    let mut errors: Vec<f64> =
+        wakes.windows(2).map(|w| ((w[1] - w[0]).as_secs_f64() * 1e6 - nominal).abs()).collect();
+    errors.sort_by(f64::total_cmp);
+    assert!(errors.len() >= 290, "{} frames en 5 s", errors.len() + 1);
+    let p99 = errors[errors.len() * 99 / 100];
+    let max = errors.last().copied().unwrap_or_default();
+    println!("frames={} p99={:.0} µs max={:.0} µs lagged={lagged}", wakes.len(), p99, max);
+    assert_eq!(lagged, 0, "frames retrasados");
+    assert!(p99 < 2000.0, "p99 del desvío entre ticks {p99:.0} µs");
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "hw"]
+fn recording_1080p60_with_preview_keeps_every_frame() {
+    let files = tempfile::tempdir().unwrap();
+    let mut cfg = Config::default();
+    cfg.audio.mic_enabled = false;
+    cfg.audio.system_enabled = false;
+    cfg.video.width = 1920;
+    cfg.video.height = 1080;
+    cfg.video.fps = 60;
+    cfg.output.record_dir = files.path().to_str().unwrap().to_owned();
+    cfg.active_scene_mut().sources = vec![Source::new("Fondo", SourceKind::Color { rgb: 0x3366CC }, (1920, 1080))];
+    let (engine, _preview) = Engine::new(&cfg);
+    engine.set_scene(cfg.active_scene());
+    engine.set_preview_size(Canvas::Main, 1920, 1080);
+    let path = engine.start_record(&cfg).unwrap();
+    // Con la vista previa a la vista, como en la app: su copia a CPU no debe frenar al codificador.
+    let keep = |secs: u64| {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < end {
+            engine.preview_seen();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    keep(1);
+    let before = engine.stats();
+    keep(5);
+    let after = engine.stats();
+    engine.stop_record();
+    engine.wait_for_outputs();
+    engine.shutdown();
+    let encoded = after.frames_encoded - before.frames_encoded;
+    let lagged = after.frames_lagged - before.frames_lagged;
+    println!("1080p60: {encoded} codificados, {lagged} retrasados en 5 s ({})", path.display());
+    assert_eq!(lagged, 0, "{encoded} codificados");
+    assert!(encoded >= 295, "{encoded} codificados en 5 s");
 }
 
 #[cfg(test)]

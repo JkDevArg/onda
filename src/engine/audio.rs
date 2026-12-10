@@ -714,8 +714,9 @@ impl Mixer {
         std::thread::Builder::new()
             .name("onda-audio".into())
             .spawn(move || {
-                // Un bloque cada 21 ms: QoS interactiva para despertar a tiempo.
-                platform::process::set_thread_qos(platform::process::ThreadQos::UserInteractive);
+                // Un bloque cada 21 ms: MMCSS "Pro Audio" para despertar a tiempo
+                // aunque el sistema vaya cargado.
+                platform::process::set_thread_qos(platform::process::ThreadQos::Audio);
                 let origin = Instant::now();
                 let block_ns = BLOCK_FRAMES as u128 * 1_000_000_000;
                 let boundary = |i: u64| {

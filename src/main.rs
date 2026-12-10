@@ -27,6 +27,10 @@ fn main() {
     // Agrupa las ventanas bajo el ícono de Onda en la barra de tareas.
     platform::process::set_app_id("Onda.Onda");
     logging::init();
+    // Un directo no puede ir al ritmo de un proceso en segundo plano: con la
+    // ventana tapada o minimizada Windows 11 aplicaría EcoQoS e ignoraría el reloj
+    // de 1 ms que necesita el codificador de hardware (ver `FineTimer`).
+    platform::process::disable_power_throttling();
     log::info!("Onda {} · {} · {}", env!("CARGO_PKG_VERSION"), platform::process::os_version(), platform::process::cpu_name());
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--import-obs") {

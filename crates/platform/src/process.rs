@@ -204,6 +204,59 @@ pub fn set_app_id(id: &str) -> bool {
     unsafe { windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(&id) }.is_ok()
 }
 
+/// Pide a Windows que trate al proceso como si estuviera en primer plano aunque
+/// la ventana esté tapada o minimizada: sin EcoQoS (hilos en núcleos de eficiencia
+/// a baja frecuencia) y respetando su [`FineTimer`]. `false` si lo rechazó.
+pub fn disable_power_throttling() -> bool {
+    use windows::Win32::System::Threading::{
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling,
+        SetProcessInformation,
+    };
+    // Controlar un bit con el estado apagado = "nunca aplicarlo".
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        StateMask: 0,
+    };
+    // SAFETY: pseudo-handle del proceso actual y estructura local del tamaño indicado.
+    unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            &state as *const _ as *const _,
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+    }
+    .map_err(|e| log::debug!("No se pudo desactivar EcoQoS: {e}"))
+    .is_ok()
+}
+
+/// Reloj del sistema a 1 ms mientras vive. Los drivers de codificación esperan
+/// con la granularidad del reloj: con los 15,6 ms por defecto, el H.264 de AMD
+/// no llega a 1080p60.
+pub struct FineTimer(bool);
+
+impl FineTimer {
+    pub fn begin() -> Self {
+        // SAFETY: sin punteros; se compensa con timeEndPeriod al soltarlo.
+        let ok = unsafe { windows::Win32::Media::timeBeginPeriod(1) } == 0;
+        if !ok {
+            log::debug!("El sistema no admite el reloj de 1 ms");
+        }
+        FineTimer(ok)
+    }
+}
+
+impl Drop for FineTimer {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: empareja el timeBeginPeriod(1) que tuvo éxito.
+            unsafe { windows::Win32::Media::timeEndPeriod(1) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +306,45 @@ mod tests {
     fn keep_awake_and_qos_do_not_fail() {
         let _awake = KeepAwake::begin("prueba");
         assert!(set_thread_qos(ThreadQos::Utility));
+    }
+
+    #[test]
+    fn power_throttling_can_be_turned_off_for_the_process() {
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, GetProcessInformation, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling,
+        };
+        assert!(disable_power_throttling());
+        let mut state = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ..Default::default() };
+        // SAFETY: estructura local del tamaño indicado.
+        unsafe {
+            GetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                &mut state as *mut _ as *mut _,
+                std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            )
+        }
+        .unwrap();
+        assert_ne!(state.ControlMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0, "{state:?}");
+        assert_eq!(state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0, "{state:?}");
+        // Sin ventana visible (minimizada, selftest) Windows 11 ignora el reloj fino.
+        assert_ne!(state.ControlMask & PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0, "{state:?}");
+        assert_eq!(state.StateMask & PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0, "{state:?}");
+    }
+
+    #[test]
+    fn fine_timer_makes_one_millisecond_sleeps_short() {
+        use windows::Win32::System::Threading::Sleep;
+        assert!(disable_power_throttling());
+        let _timer = FineTimer::begin();
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            // SAFETY: sin punteros.
+            unsafe { Sleep(1) };
+        }
+        let average = start.elapsed() / 20;
+        assert!(average < Duration::from_millis(4), "Sleep(1) dura {average:?}");
     }
 }

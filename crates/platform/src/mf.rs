@@ -93,8 +93,21 @@ struct Shared {
     output_size: u32,
     /// SPS y PPS (Annex B) del tipo de salida, para keyframes que no las llevan.
     sequence_header: Mutex<Vec<u8>>,
+    /// Serializa las llamadas al MFT (ProcessInput/ProcessOutput/drenado). Va
+    /// aparte de `state` para que nadie espere al chip con el estado tomado:
+    /// `ProcessOutput` de algunos drivers bloquea más de un frame.
+    /// Orden: `mft` antes que `state`; con `state` tomado sólo `try_lock`.
+    mft: Mutex<()>,
     state: Mutex<State>,
     ready: Condvar,
+}
+
+/// Lo que devuelve una llamada a `ProcessOutput`.
+enum Fetched {
+    NeedMoreInput,
+    /// Cambio de tipo de salida o muestra vacía: puede haber más.
+    Nothing,
+    Frame(EncodedFrame),
 }
 
 // SAFETY: las interfaces COM del MFT son de un objeto de apartamento libre (MTA,
@@ -404,6 +417,7 @@ impl H264Encoder {
                 provides_samples: info.dwFlags & provides != 0,
                 output_size: info.cbSize.max(cfg.width * cfg.height * 3 / 2),
                 sequence_header: Mutex::new(Vec::new()),
+                mft: Mutex::new(()),
                 state: Mutex::new(State {
                     credits: 0,
                     pending: VecDeque::new(),
@@ -471,7 +485,16 @@ impl H264Encoder {
                 }
                 state.in_flight.push_back((pts_100ns, frame.clone()));
                 state.pending.push_back((sample, force_key));
-                shared.feed(&mut state)
+                // Si el hilo de eventos está dentro del MFT, entregará él los
+                // pendientes al salir: el compositor no espera al chip.
+                match shared.mft.try_lock() {
+                    Ok(_mft) => shared.feed(&mut state),
+                    Err(std::sync::TryLockError::Poisoned(e)) => {
+                        let _mft = e.into_inner();
+                        shared.feed(&mut state)
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => Ok(()),
+                }
             }
             Input::Cpu => {
                 shared.process_input(&mut state, &sample, force_key)?;
@@ -508,10 +531,16 @@ impl H264Encoder {
                     state = shared.ready.wait_timeout(state, Duration::from_millis(5)).unwrap_or_else(|e| e.into_inner()).0;
                 }
                 state.drained = false;
-                // SAFETY: mensaje sin punteros.
-                if unsafe { shared.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }.is_err() {
+                drop(state);
+                let drain = {
+                    let _mft = shared.mft.lock().unwrap_or_else(|e| e.into_inner());
+                    // SAFETY: mensaje sin punteros.
+                    unsafe { shared.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }
+                };
+                if drain.is_err() {
                     return;
                 }
+                let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 let (mut state, timeout) = shared
                     .ready
                     .wait_timeout_while(state, DRAIN_TIMEOUT, |s| !s.drained && !s.dead)
@@ -627,24 +656,40 @@ fn event_loop(shared: &Shared, generator: &IMFMediaEventGenerator) {
         };
         // SAFETY: lectura del tipo de un evento válido.
         let Ok(kind) = (unsafe { event.GetType() }) else { continue };
+        let mft = shared.mft.lock().unwrap_or_else(|e| e.into_inner());
+        #[allow(non_upper_case_globals)]
+        let fetched = match MF_EVENT_TYPE(kind as i32) {
+            // Sin el estado tomado: puede tardar y `encode` no debe esperarla.
+            METransformHaveOutput => Some(shared.fetch_output()),
+            _ => None,
+        };
         let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
         #[allow(non_upper_case_globals)]
         let result = match MF_EVENT_TYPE(kind as i32) {
             METransformNeedInput => {
                 state.credits += 1;
-                shared.feed(&mut state)
+                Ok(())
             }
-            METransformHaveOutput => shared.process_output(&mut state).map(|_| ()),
             METransformDrainComplete => {
                 state.drained = true;
                 Ok(())
             }
-            _ => Ok(()),
+            _ => match fetched {
+                Some(Ok(Fetched::Frame(frame))) => {
+                    shared.apply_output(&mut state, frame);
+                    Ok(())
+                }
+                Some(Err(e)) => Err(e),
+                _ => Ok(()),
+            },
         };
+        // Los que `encode` dejó pendientes mientras el MFT estaba ocupado.
+        let result = result.and_then(|()| shared.feed(&mut state));
         if let Err(e) = result {
             log::warn!("Error del codificador: {e:#}");
         }
         drop(state);
+        drop(mft);
         shared.ready.notify_all();
     }
     shared.state.lock().unwrap_or_else(|e| e.into_inner()).dead = true;
@@ -682,8 +727,31 @@ impl Shared {
         Ok(())
     }
 
-    /// Una llamada a `ProcessOutput`. `false` si no había salida.
+    /// Una llamada a `ProcessOutput` (MFT síncrono, con el estado tomado).
+    /// `false` si no había salida.
     fn process_output(&self, state: &mut State) -> anyhow::Result<bool> {
+        Ok(match self.fetch_output()? {
+            Fetched::NeedMoreInput => false,
+            Fetched::Nothing => true,
+            Fetched::Frame(frame) => {
+                self.apply_output(state, frame);
+                true
+            }
+        })
+    }
+
+    /// Anota un frame que ha salido del MFT.
+    fn apply_output(&self, state: &mut State, frame: EncodedFrame) {
+        state.produced += 1;
+        // Las texturas de los frames anteriores a este ya no las lee nadie.
+        while state.in_flight.front().is_some_and(|(pts, _)| *pts <= frame.pts_100ns) {
+            state.in_flight.pop_front();
+        }
+        state.out.push(frame);
+    }
+
+    /// Una llamada a `ProcessOutput`, sin tocar el estado.
+    fn fetch_output(&self) -> anyhow::Result<Fetched> {
         // SAFETY: el búfer de salida es local; la muestra que deja el MFT se toma
         // (ManuallyDrop) y se libera al salir.
         unsafe {
@@ -706,25 +774,18 @@ impl Shared {
             drop(ManuallyDrop::take(&mut buffers[0].pEvents));
             match result {
                 Ok(()) => {}
-                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(false),
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(Fetched::NeedMoreInput),
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                     // El MFT propone un tipo de salida nuevo: se acepta tal cual.
                     let output = self.transform.GetOutputAvailableType(self.output_id, 0)?;
                     self.transform.SetOutputType(self.output_id, &output, 0)?;
                     self.read_sequence_header();
-                    return Ok(true);
+                    return Ok(Fetched::Nothing);
                 }
                 Err(e) => return Err(e.into()),
             }
-            let Some(sample) = sample else { return Ok(true) };
-            let frame = self.encoded(&sample)?;
-            state.produced += 1;
-            // Las texturas de los frames anteriores a este ya no las lee nadie.
-            while state.in_flight.front().is_some_and(|(pts, _)| *pts <= frame.pts_100ns) {
-                state.in_flight.pop_front();
-            }
-            state.out.push(frame);
-            Ok(true)
+            let Some(sample) = sample else { return Ok(Fetched::Nothing) };
+            Ok(Fetched::Frame(self.encoded(&sample)?))
         }
     }
 
@@ -873,6 +934,38 @@ mod tests {
         encoder.flush();
         out.extend(encoder.poll());
         out
+    }
+
+    #[test]
+    #[ignore = "hw"]
+    fn hardware_encoder_keeps_up_with_1080p60() {
+        let cfg = H264Config { width: 1920, height: 1080, fps: 60, bitrate_kbps: 29000, gop_frames: 120, profile: H264ProfileLevel::High, rate: H264Rate::Quality(84) };
+        let encoder = H264Encoder::new(&cfg).unwrap();
+        assert!(encoder.is_hardware(), "{}", encoder.name());
+        let pool = BufferPool::new(cfg.width, cfg.height, PixelFormat::Nv12Video, ColorMatrix::Bt709).unwrap();
+        let composer = crate::compose::composer().unwrap();
+        let start = Instant::now();
+        let mut calls = Vec::new();
+        let mut out = 0usize;
+        for i in 0..300i64 {
+            let due = start + Duration::from_nanos(i as u64 * 1_000_000_000 / 60);
+            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+            let frame = pool.next().unwrap();
+            assert!(composer.draw(&frame, [(i % 60) as f32 / 60.0, 0.5, 0.5], &[]));
+            let called = Instant::now();
+            encoder.encode(&frame, i * 10_000_000 / 60, false).unwrap();
+            calls.push(called.elapsed());
+            out += encoder.poll().len();
+        }
+        encoder.flush();
+        out += encoder.poll().len();
+        calls.sort();
+        let p95 = calls[calls.len() * 95 / 100];
+        println!("{}: p95 encode {:?}, máx {:?}, salida {out}, {:?}", encoder.name(), p95, calls.last().unwrap(), start.elapsed());
+        assert_eq!(out, 300);
+        assert!(p95 < Duration::from_millis(4), "p95 de encode() {p95:?}");
     }
 
     #[test]
