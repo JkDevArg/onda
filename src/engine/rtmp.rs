@@ -487,7 +487,7 @@ impl RtmpClient {
         let mut props = vec![
             ("app".to_string(), Amf::str(&url.app)),
             ("type".to_string(), Amf::str("nonprivate")),
-            ("flashVer".to_string(), Amf::str("FMLE/3.0 (compatible; Midulive)")),
+            ("flashVer".to_string(), Amf::str("FMLE/3.0 (compatible; Onda)")),
             ("tcUrl".to_string(), Amf::str(&url.tc_url)),
         ];
         if hevc {

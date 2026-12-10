@@ -261,7 +261,7 @@ impl Broadcaster {
             request_keyframe: self.request_keyframe.clone(),
         };
         // Un nombre con un byte nulo haría un pánico al crear el hilo.
-        let name = format!("midulive-rtmp-{}", dest.name).replace('\0', "");
+        let name = format!("onda-rtmp-{}", dest.name).replace('\0', "");
         let spawned = std::thread::Builder::new()
             .name(name)
             .spawn(move || {

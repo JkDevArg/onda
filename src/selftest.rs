@@ -1,5 +1,5 @@
 //! Prueba de extremo a extremo sin UI: compone, codifica, graba y emite.
-//! Uso: midulive --selftest [rtmp://127.0.0.1:1935/live clave] [--hevc] [--secs N] [--video RUTA]
+//! Uso: onda --selftest [rtmp://127.0.0.1:1935/live clave] [--hevc] [--secs N] [--video RUTA]
 //! (con --vertical y --late-vertical, el destino vertical entra y sale en pleno directo)
 //! [--resync] resincroniza dos veces durante la emisión de prueba.
 //! [--chat MS] añade la fuente «Chat» con un mensaje cada MS milisegundos (0 = sin mensajes).
@@ -23,7 +23,7 @@ pub fn run(args: &[String]) -> i32 {
     config.video.height = height;
     config.video.fps = fps;
     config.output.video_bitrate_kbps = kbps;
-    config.output.record_dir = std::env::temp_dir().join("midulive-selftest").to_string_lossy().to_string();
+    config.output.record_dir = std::env::temp_dir().join("onda-selftest").to_string_lossy().to_string();
     config.audio.mic_enabled = false;
     config.audio.system_enabled = false;
     // Para comparar el coste de ocultar los avisos de macOS en la captura.
@@ -48,10 +48,10 @@ pub fn run(args: &[String]) -> i32 {
     let mut bar = Source::new("Barra", SourceKind::Color { rgb: 0xFF0000 }, canvas);
     (bar.x, bar.y, bar.w, bar.h) = (0.0, 0.0, 200.0, 200.0);
     scene.sources.push(bar);
-    let text = SourceKind::Text { text: "Midulive selftest".into(), size: 96.0, rgb: 0xFFFFFF };
+    let text = SourceKind::Text { text: "Onda selftest".into(), size: 96.0, rgb: 0xFFFFFF };
     scene.sources.push(Source::new("Texto", text, canvas));
     if args.iter().any(|a| a == "--demo-config") {
-        // Genera un perfil de demostración en MIDULIVE_CONFIG_DIR (para capturas y pruebas de UI).
+        // Genera un perfil de demostración en ONDA_CONFIG_DIR (para capturas y pruebas de UI).
         let mut demo = Config::default();
         let canvas = (demo.video.width, demo.video.height);
         let scene = &mut demo.scenes[0];
@@ -59,7 +59,7 @@ pub fn run(args: &[String]) -> i32 {
         scene.sources.push(Source::new("Fondo", SourceKind::Color { rgb: 0x141B3A }, canvas));
         let mut title = Source::new(
             "Título",
-            SourceKind::Text { text: "Midulive en directo".into(), size: 120.0, rgb: 0xFFFFFF },
+            SourceKind::Text { text: "Onda en directo".into(), size: 120.0, rgb: 0xFFFFFF },
             canvas,
         );
         (title.x, title.y, title.w, title.h) = (120.0, 120.0, 1200.0, 160.0);
@@ -390,7 +390,7 @@ fn probe_platforms() -> i32 {
             continue;
         }
         let started = std::time::Instant::now();
-        let outcome = match RtmpClient::connect(server, "midulive-probe-clave-invalida", false) {
+        let outcome = match RtmpClient::connect(server, "onda-probe-clave-invalida", false) {
             Ok(client) => {
                 client.close();
                 "OK    sesión RTMP completa; el servidor aceptó `publish` (valida la clave al recibir vídeo)".to_string()

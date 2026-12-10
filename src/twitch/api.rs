@@ -1,5 +1,5 @@
 //! OAuth (flujo de código de dispositivo para clientes públicos) y la parte de
-//! la API Helix que usa Midulive. Todas las funciones son bloqueantes.
+//! la API Helix que usa Onda. Todas las funciones son bloqueantes.
 
 use super::http::{self, Body, Response, form};
 use anyhow::{Result, anyhow, bail};

@@ -52,10 +52,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// `MIDULIVE_DEBUG_UI`: traza ticks y repintados del preview. Se lee una vez
+/// `ONDA_DEBUG_UI`: traza ticks y repintados del preview. Se lee una vez
 /// (consultar el entorno en cada frame toma un cerrojo global y reserva memoria).
 fn debug_ui() -> bool {
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MIDULIVE_DEBUG_UI").is_some());
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("ONDA_DEBUG_UI").is_some());
     *ON
 }
 
@@ -1669,7 +1669,7 @@ impl Shell {
         self.close_state = CloseState::Confirming;
         let answer = window.prompt(
             PromptLevel::Warning,
-            tr("¿Quieres salir de Midulive?", "Quit Midulive?"),
+            tr("¿Quieres salir de Onda?", "Quit Onda?"),
             Some(detail),
             &[
                 PromptButton::cancel(tr("Cancelar", "Cancel")),
@@ -1795,7 +1795,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.close_state == CloseState::Stopping {
             return v_flex().size_full().bg(cx.theme().background).items_center().justify_center()
-                .child(tr("Cerrando Midulive…", "Closing Midulive…")).into_any_element();
+                .child(tr("Cerrando Onda…", "Closing Onda…")).into_any_element();
         }
         let main = &self.main;
         let top_style = StyleRefinement::default().w_full().h(px(TOP_HEIGHT)).flex_none();
@@ -1803,7 +1803,7 @@ impl Render for Shell {
         v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .key_context("Midulive")
+            .key_context("Onda")
             .track_focus(&self.focus)
             // Arrastre del borde superior del panel inferior: cambia su altura.
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DockResize>, _, cx| {
@@ -2016,7 +2016,7 @@ impl Render for TopBar {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().font_bold().text_sm().child("Midulive"))
+                    .child(div().font_bold().text_sm().child("Onda"))
                     .child(div().text_color(theme.muted_foreground).text_xs().child("/"))
                     .child(div().text_sm().text_color(theme.muted_foreground).child(m.config.active_scene().name.clone())),
             )
@@ -3041,8 +3041,8 @@ pub fn preflight_problems(config: &Config, mic_live: bool, health: &[(u64, Frame
     } else if audio.mic_enabled && !mic_live {
         problems.push(
             tr(
-                "El micrófono no recibe señal: revisa que esté conectado y que Midulive tenga permiso.",
-                "The microphone has no signal: check that it's connected and that Midulive has permission.",
+                "El micrófono no recibe señal: revisa que esté conectado y que Onda tenga permiso.",
+                "The microphone has no signal: check that it's connected and that Onda has permission.",
             )
             .into(),
         );
@@ -3582,8 +3582,8 @@ impl Dock {
                     .text_color(theme.muted_foreground)
                     .truncate()
                     .child(tr(
-                        "Todo lo que suena en el Mac (excepto Midulive)",
-                        "Everything playing on the Mac (except Midulive)",
+                        "Todo lo que suena en el Mac (excepto Onda)",
+                        "Everything playing on the Mac (except Onda)",
                     ))
                     .into_any_element(),
                 audio.system_enabled,

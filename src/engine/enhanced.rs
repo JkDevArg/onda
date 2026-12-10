@@ -109,7 +109,7 @@ fn post_body(key: &str, canvases: &[CanvasInfo]) -> serde_json::Value {
         "schema_version": "2025-01-25",
         "authentication": key,
         "client": {
-            "name": "midulive",
+            "name": "onda",
             "version": env!("CARGO_PKG_VERSION"),
             "supported_codecs": ["h264", "h265"],
         },
@@ -256,7 +256,7 @@ fn plan(config: Config, user_key: &str, canvases: &[CanvasInfo]) -> Result<Plan>
     if config.encoder_configurations.is_empty() {
         bail!("{}", tr("Twitch no ha devuelto calidades que codificar", "Twitch returned no qualities to encode"));
     }
-    // RTMPS si lo ofrece (Midulive cifra igual que con la ingesta normal).
+    // RTMPS si lo ofrece (Onda cifra igual que con la ingesta normal).
     let endpoint = ["RTMPS", "RTMP"]
         .iter()
         .find_map(|p| config.ingest_endpoints.iter().find(|e| e.protocol.eq_ignore_ascii_case(p)))
@@ -529,7 +529,7 @@ mod tests {
     #[test]
     fn el_cuerpo_lleva_los_lienzos() {
         let body = post_body("k", &canvases());
-        assert_eq!(body["client"]["name"], "midulive");
+        assert_eq!(body["client"]["name"], "onda");
         assert_eq!(body["preferences"]["canvases"][1]["height"], 1920);
         assert!(body["capabilities"]["memory"]["total"].as_u64().unwrap() > 0);
     }

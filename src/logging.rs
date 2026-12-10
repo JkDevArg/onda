@@ -1,4 +1,4 @@
-//! Registro de la app: stderr y `~/Library/Logs/Midulive/midulive.log`.
+//! Registro de la app: stderr y `%LOCALAPPDATA%\Onda\logs\onda.log`.
 //!
 //! Abierta desde el Finder, la app no tiene terminal: sin el archivo, una
 //! reconexión, un fallo del codificador o un pánico (que en release cierra la
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Al arrancar, un registro mayor que esto pasa a `midulive.old.log`.
+/// Al arrancar, un registro mayor que esto pasa a `onda.old.log`.
 const ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 const QUEUE_LINES: usize = 4096;
 
@@ -32,7 +32,7 @@ static PENDING: OnceLock<Receiver<String>> = OnceLock::new();
 impl log::Log for Logger {
     fn enabled(&self, meta: &log::Metadata) -> bool {
         // Lo informativo, sólo de la app y de su capa sobre macOS (`platform`).
-        meta.level() <= log::Level::Warn || ["midulive", "platform"].iter().any(|t| meta.target().starts_with(t))
+        meta.level() <= log::Level::Warn || ["onda", "platform"].iter().any(|t| meta.target().starts_with(t))
     }
 
     fn log(&self, record: &log::Record) {
@@ -56,12 +56,12 @@ fn timestamp() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string()
 }
 
-/// Carpeta del registro (`MIDULIVE_LOG_DIR` la cambia).
+/// Carpeta del registro (`ONDA_LOG_DIR` la cambia).
 fn log_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("MIDULIVE_LOG_DIR") {
+    if let Some(dir) = std::env::var_os("ONDA_LOG_DIR") {
         return Some(PathBuf::from(dir));
     }
-    Some(dirs::home_dir()?.join("Library/Logs/Midulive"))
+    Some(dirs::data_local_dir()?.join("Onda").join("logs"))
 }
 
 /// Ruta del registro, si se pudo abrir.
@@ -71,9 +71,9 @@ pub fn path() -> Option<&'static Path> {
 
 fn open(dir: &Path) -> std::io::Result<(PathBuf, File)> {
     std::fs::create_dir_all(dir)?;
-    let path = dir.join("midulive.log");
+    let path = dir.join("onda.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > ROTATE_BYTES) {
-        let _ = std::fs::rename(&path, dir.join("midulive.old.log"));
+        let _ = std::fs::rename(&path, dir.join("onda.old.log"));
     }
     let file = OpenOptions::new().create(true).append(true).open(&path)?;
     Ok((path, file))
@@ -117,7 +117,7 @@ pub fn init() {
             let (tx, rx) = bounded(QUEUE_LINES);
             let _ = PENDING.set(rx.clone());
             let spawned = std::thread::Builder::new()
-                .name("midulive-log".into())
+                .name("onda-log".into())
                 .spawn(move || {
                     platform::process::set_thread_qos(platform::process::ThreadQos::Utility);
                     writer(rx, file)

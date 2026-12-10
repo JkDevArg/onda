@@ -1044,7 +1044,7 @@ impl Compositor {
     /// frames después) y `waiting_for_images` pide seguir componiendo.
     fn file_image(&mut self, source: &Source, path: &str) -> Option<std::rc::Rc<Raster>> {
         static IMAGE_QUEUE: std::sync::LazyLock<DispatchRetained<DispatchQueue>> =
-            std::sync::LazyLock::new(|| DispatchQueue::new("dev.midu.midulive.images", None));
+            std::sync::LazyLock::new(|| DispatchQueue::new("dev.midu.onda.images", None));
         let mut cache = self.cache.borrow_mut();
         let mut finished = false;
         let out = 'lookup: {
@@ -2313,15 +2313,15 @@ mod chat_tests {
         assert!(lh > sh * 1.5, "el mensaje largo ocupa varias líneas: {sh} → {lh}");
     }
 
-    /// `MIDULIVE_CHAT_PNG=/ruta.png cargo test -- --ignored chat_card_png`: guarda la tarjeta para verla.
+    /// `ONDA_CHAT_PNG=/ruta.png cargo test -- --ignored chat_card_png`: guarda la tarjeta para verla.
     #[test]
     #[ignore]
     fn chat_card_png() {
-        let path = std::env::var("MIDULIVE_CHAT_PNG").expect("MIDULIVE_CHAT_PNG");
-        // Con `MIDULIVE_CHAT_IMAGE=/ruta.png`, esa imagen hace de avatar y de emoji.
+        let path = std::env::var("ONDA_CHAT_PNG").expect("ONDA_CHAT_PNG");
+        // Con `ONDA_CHAT_IMAGE=/ruta.png`, esa imagen hace de avatar y de emoji.
         let image: Option<std::sync::Arc<[u8]>> =
-            std::env::var("MIDULIVE_CHAT_IMAGE").ok().map(|path| std::fs::read(path).unwrap().into());
-        let text = "¿Alguien ha probado :a: ya el nuevo modo de Midulive para enseñar mensajes del chat en el directo? 🚀 :a::a:";
+            std::env::var("ONDA_CHAT_IMAGE").ok().map(|path| std::fs::read(path).unwrap().into());
+        let text = "¿Alguien ha probado :a: ya el nuevo modo de Onda para enseñar mensajes del chat en el directo? 🚀 :a::a:";
         let chat = ChatHighlight {
             name: "midudev".into(),
             color: 0x9146FF,
@@ -2477,7 +2477,7 @@ mod core_image_parity {
             let mut comp = Compositor::new(MetalResources::prepare().expect("Metal"));
             comp.set_canvas(16, 16);
             for (text, size, rgb) in [
-                ("Midulive en directo", 120.0, 0xFFFFFF),
+                ("Onda en directo", 120.0, 0xFFFFFF),
                 ("Hola", 13.0, 0xFF8800),
                 ("Línea uno\nlínea dos más larga", 48.0, 0x22CC88),
                 ("emoji 🚀 ñ", 40.0, 0xFFFFFF),
@@ -2811,11 +2811,11 @@ mod image_cache_tests {
     }
 
     /// Lo que cuesta en el hilo de composición la primera aparición de una
-    /// imagen y las siguientes. `MIDULIVE_BENCH_IMAGES=a.png,b.png`.
+    /// imagen y las siguientes. `ONDA_BENCH_IMAGES=a.png,b.png`.
     #[test]
     #[ignore = "medición de rendimiento"]
     fn image_first_appearance_cost() {
-        let paths = std::env::var("MIDULIVE_BENCH_IMAGES").unwrap_or_default();
+        let paths = std::env::var("ONDA_BENCH_IMAGES").unwrap_or_default();
         objc2::rc::autoreleasepool(|_| {
             let mut comp = Compositor::new(MetalResources::prepare().unwrap());
             for path in paths.split(',').filter(|p| !p.is_empty()) {

@@ -49,7 +49,7 @@ impl VideoPlayer {
         let cancelled = Arc::new(AtomicBool::new(false));
         let (path, stop, ctl) = (path.to_string(), cancelled.clone(), control.clone());
         let spawned = std::thread::Builder::new()
-            .name("midulive-video".into())
+            .name("onda-video".into())
             .spawn(move || {
                 platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
                 play(&path, &slot, &ctl, &stop, &active, fps)

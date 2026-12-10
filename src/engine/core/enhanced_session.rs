@@ -171,7 +171,7 @@ impl Engine {
         let generation = shared.generation.load(Ordering::Acquire);
         let id = dest.id;
         let (engine, dest, config) = (self.clone(), dest.clone(), config.clone());
-        let spawned = std::thread::Builder::new().name("midulive-twitch-enhanced".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("onda-twitch-enhanced".into()).spawn(move || {
             let fps = config.video.fps.max(1);
             let offered = canvases(&dest, &config, fps);
             #[cfg(test)]

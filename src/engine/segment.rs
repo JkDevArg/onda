@@ -26,7 +26,7 @@ impl Segmenter {
         let stop = Arc::new(AtomicBool::new(false));
         let (out, flag) = (output.clone(), stop.clone());
         if let Err(e) = std::thread::Builder::new()
-            .name("midulive-segment".into())
+            .name("onda-segment".into())
             .spawn(move || {
                 platform::process::set_thread_qos(platform::process::ThreadQos::UserInitiated);
                 run(input, out, flag, fast, active)

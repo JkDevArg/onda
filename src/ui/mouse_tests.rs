@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 fn config_with_box() -> (Config, u64) {
-    let dir = std::env::temp_dir().join(format!("midulive-mouse-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("onda-mouse-test-{}", std::process::id()));
     crate::config::use_test_dir(dir);
     let mut config = Config::default();
     config.audio.mic_enabled = false;

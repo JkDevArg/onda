@@ -221,7 +221,7 @@ fn session(
             Some(at) if at.elapsed() >= PONG_WAIT => bail!("{}", tr("El chat dejó de responder", "The chat stopped responding")),
             Some(_) => {}
             None if last_data.elapsed() >= PING_AFTER || (sent && last_data.elapsed() >= PING_AFTER_SEND) => {
-                stream.write_all(b"PING :midulive\r\n")?;
+                stream.write_all(b"PING :onda\r\n")?;
                 stream.flush()?;
                 ping_sent = Some(Instant::now());
             }

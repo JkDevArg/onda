@@ -1,16 +1,25 @@
 /// Ajustes que se incrustan al compilar (los leen `option_env!`). No van en el
 /// código: cada build usa los suyos, del entorno o de `.env.local` (ignorado por git).
 const BUILD_SETTINGS: [&str; 3] =
-    ["MIDULIVE_TWITCH_CLIENT_ID", "MIDULIVE_YOUTUBE_CLIENT_ID", "MIDULIVE_YOUTUBE_CLIENT_SECRET"];
+    ["ONDA_TWITCH_CLIENT_ID", "ONDA_YOUTUBE_CLIENT_ID", "ONDA_YOUTUBE_CLIENT_SECRET"];
 
 fn main() {
     let root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
 
-    // Incrusta Info.plist en el binario para que macOS muestre los diálogos de
-    // permisos (cámara, micrófono) también al ejecutar con `cargo run`, sin bundle.
-    let plist = root.join("resources/Info.plist");
-    println!("cargo:rerun-if-changed={}", plist.display());
-    println!("cargo:rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,{}", plist.display());
+    // Ícono y datos de versión de Windows (el manifest lo pone GPUI).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let dir = root.join("resources/windows");
+        println!("cargo:rerun-if-changed={}", dir.join("onda.rc").display());
+        println!("cargo:rerun-if-changed={}", dir.join("onda.ico").display());
+        let version = std::env::var("CARGO_PKG_VERSION").unwrap();
+        let mut parts: Vec<&str> = version.split(['.', '-']).take(3).collect();
+        parts.resize(3, "0");
+        let commas = format!("{},0", parts.join(","));
+        let defines = [("ONDA_VERSION_COMMAS", commas), ("ONDA_VERSION_STR", format!("\"{version}\""))];
+        embed_resource::compile(dir.join("onda.rc"), embed_resource::ParamsMacrosAndIncludeDirs(defines.iter().map(|(k, v)| (*k, Some(v.as_str()))), [&dir]))
+            .manifest_required()
+            .expect("no se pudo compilar resources/windows/onda.rc");
+    }
 
     // Lo que ya viene en el entorno manda sobre `.env.local`. Si el archivo no
     // existe no se vigila (Cargo recompilaría siempre): tras crearlo, `touch build.rs`.

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright © 2026 Miguel Ángel Durán (midudev). Additional terms under
 // section 7 of the license (attribution, trademarks): see NOTICE.md.
-//! Midulive: alternativa nativa a OBS para macOS. Todo el código `unsafe` (FFI con
+//! Onda: alternativa nativa a OBS para Windows (basada en Midulive de midudev). Todo el código `unsafe` (FFI con
 //! los frameworks del sistema) vive en `crates/platform`, tras APIs seguras.
 #![forbid(unsafe_code)]
+
+/// Nombre del producto (el fork no puede llamarse Midulive: ver NOTICE.md).
+pub const APP_NAME: &str = "Onda";
 
 #[macro_use]
 mod i18n;
@@ -33,7 +36,7 @@ fn main() {
     }
     logging::init();
     log::info!(
-        "Midulive {} · macOS {} · {}",
+        "Onda {} · macOS {} · {}",
         env!("CARGO_PKG_VERSION"),
         platform::process::sysctl_string("kern.osproductversion").unwrap_or_default(),
         platform::process::sysctl_string("machdep.cpu.brand_string").unwrap_or_default(),

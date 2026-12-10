@@ -558,7 +558,7 @@ impl VideoEncoder {
                 }
             }
         };
-        if let Err(e) = std::thread::Builder::new().name("midulive-vt-rebuild".into()).spawn(rebuild) {
+        if let Err(e) = std::thread::Builder::new().name("onda-vt-rebuild".into()).spawn(rebuild) {
             log::error!("No se pudo lanzar la recreación del codificador: {e}");
             self.shared.rebuilding.store(false, Ordering::Release);
         }

@@ -1,5 +1,5 @@
 [package]
-name = "midulive"
+name = "onda"
 version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
@@ -27,7 +27,7 @@ objc2-core-video = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-foundation = "0.3"
 objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
 parking_lot = "0.13.0"
-platform = { package = "midulive-platform", path = "crates/platform" }
+platform = { package = "onda-platform", path = "crates/platform" }
 rustix = { version = "1", features = ["event", "fs"] }
 rustls = "0.23"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -40,7 +40,7 @@ webpki-roots = "1.0.12"
 members = ["crates/platform"]
 exclude = ["vendor"]
 
-# GPUI con un único cambio de rendimiento (ver vendor/gpui-pre/MIDULIVE.md):
+# GPUI con un único cambio de rendimiento (ver vendor/gpui-pre/ONDA.md):
 # registrar los elementos enfocables ya no reordena un árbol en cada frame.
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
@@ -67,3 +67,6 @@ strip = true
 [dev-dependencies]
 # test-support directo sobre GPUI (la feature equivalente de gpui-kit arrastra un backend incompatible).
 gpui-pre = { version = "=0.3.12", features = ["test-support"] }
+
+[build-dependencies]
+embed-resource = "3.0.12"

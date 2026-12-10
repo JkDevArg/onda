@@ -3937,70 +3937,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "midulive"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "arrayvec",
- "async-channel",
- "bytes",
- "chrono",
- "crossbeam-channel",
- "dirs 7.0.0",
- "dispatch2",
- "getrandom 0.3.4",
- "gpui-kit",
- "gpui-pre",
- "log",
- "midulive-platform",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-image 0.3.2",
- "objc2-core-media",
- "objc2-core-video",
- "objc2-foundation 0.3.2",
- "objc2-metal 0.3.2",
- "parking_lot 0.13.0",
- "rustix",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
- "webpki-roots",
-]
-
-[[package]]
-name = "midulive-platform"
-version = "0.1.0"
-dependencies = [
- "block2 0.6.2",
- "dispatch2",
- "libc",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-audio-toolbox",
- "objc2-av-foundation",
- "objc2-core-audio-types",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-image 0.3.2",
- "objc2-core-media",
- "objc2-core-text",
- "objc2-core-video",
- "objc2-foundation 0.3.2",
- "objc2-io-surface",
- "objc2-metal 0.3.2",
- "objc2-screen-capture-kit",
- "objc2-video-toolbox",
- "objc2-vision",
- "objc2-web-kit",
-]
-
-[[package]]
 name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4939,6 +4875,71 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "onda"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "arrayvec",
+ "async-channel",
+ "bytes",
+ "chrono",
+ "crossbeam-channel",
+ "dirs 7.0.0",
+ "dispatch2",
+ "embed-resource",
+ "getrandom 0.3.4",
+ "gpui-kit",
+ "gpui-pre",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-image 0.3.2",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "onda-platform",
+ "parking_lot 0.13.0",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "webpki-roots",
+]
+
+[[package]]
+name = "onda-platform"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
+ "libc",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
+ "objc2-av-foundation",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-image 0.3.2",
+ "objc2-core-media",
+ "objc2-core-text",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-io-surface",
+ "objc2-metal 0.3.2",
+ "objc2-screen-capture-kit",
+ "objc2-video-toolbox",
+ "objc2-vision",
+ "objc2-web-kit",
+]
 
 [[package]]
 name = "oo7"

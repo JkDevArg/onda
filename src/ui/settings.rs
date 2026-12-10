@@ -473,9 +473,9 @@ fn twitch_block(ix: usize, dest: &Destination, main: &Entity<MainView>, m: &Main
                 .child(Switch::new(("enhanced", ix)).small().checked(dest.enhanced).on_change(set_twitch(&main, id, TwitchOption::Enhanced))),
         )
         .child(hint(tr(
-            "Midulive codifica aquí las calidades que pide Twitch (en el Media Engine, sin CPU) y las envía juntas: \
+            "Onda codifica aquí las calidades que pide Twitch (en el Media Engine, sin CPU) y las envía juntas: \
              tus espectadores eligen calidad sin depender de la transcodificación de Twitch.",
-            "Midulive encodes the qualities Twitch asks for here (on the Media Engine, no CPU) and sends them \
+            "Onda encodes the qualities Twitch asks for here (on the Media Engine, no CPU) and sends them \
              together: your viewers pick a quality without relying on Twitch transcoding.",
         )))
         .when(dest.enhanced, |el| {
@@ -1012,8 +1012,8 @@ impl SettingsView {
             .child(field(
                 tr("Audio del sistema", "System audio"),
                 Some(tr(
-                    "Captura lo que suena en el Mac (requiere el permiso de grabación de pantalla). El audio de Midulive se excluye.",
-                    "Captures what plays on the Mac (needs the screen recording permission). Midulive's own audio is left out.",
+                    "Captura lo que suena en el Mac (requiere el permiso de grabación de pantalla). El audio de Onda se excluye.",
+                    "Captures what plays on the Mac (needs the screen recording permission). Onda's own audio is left out.",
                 )),
                 Switch::new("system-enabled").checked(audio.system_enabled).on_change(on(main, |m, on: &bool, _, cx| {
                     m.config.audio.system_enabled = *on;
@@ -1220,8 +1220,8 @@ impl SettingsView {
             .when(missing_permission, |el| {
                 el.child(notice(
                     tr(
-                        "Falta el permiso de Accesibilidad: actívalo para Midulive en Ajustes del Sistema → Privacidad y seguridad → Accesibilidad.",
-                        "Accessibility permission missing: turn it on for Midulive in System Settings → Privacy & Security → Accessibility.",
+                        "Falta el permiso de Accesibilidad: actívalo para Onda en Ajustes del Sistema → Privacidad y seguridad → Accesibilidad.",
+                        "Accessibility permission missing: turn it on for Onda in System Settings → Privacy & Security → Accessibility.",
                     ),
                     cx,
                 ))

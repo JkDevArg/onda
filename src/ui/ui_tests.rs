@@ -18,7 +18,7 @@ fn frame(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
 
 fn test_config() -> Config {
     // Perfil aislado: nunca toca la configuración real ni abre dispositivos.
-    let dir = std::env::temp_dir().join(format!("midulive-ui-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("onda-ui-test-{}", std::process::id()));
     crate::config::use_test_dir(dir);
     let mut config = Config::default();
     config.audio.mic_enabled = false;

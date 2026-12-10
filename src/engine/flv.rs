@@ -255,7 +255,7 @@ pub fn metadata_body(info: &StreamInfo) -> Vec<u8> {
         ("audiosamplesize".into(), Amf::Number(16.0)),
         ("stereo".into(), Amf::Bool(true)),
         ("audiocodecid".into(), Amf::Number(10.0)),
-        ("encoder".into(), Amf::str("Midulive")),
+        ("encoder".into(), Amf::str("Onda")),
     ])
     .encode(&mut body);
     body

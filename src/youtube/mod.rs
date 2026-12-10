@@ -13,7 +13,7 @@ use crate::config::YouTubeClient;
 /// En las apps de escritorio el secreto no es confidencial (lo dice Google).
 /// Lo normal es pegarlos en Ajustes → Emisión; también se pueden fijar al
 /// compilar (en el entorno o en `.env.local`, ver `build.rs`) o al ejecutar con
-/// `MIDULIVE_YOUTUBE_CLIENT_ID` y `MIDULIVE_YOUTUBE_CLIENT_SECRET`.
+/// `ONDA_YOUTUBE_CLIENT_ID` y `ONDA_YOUTUBE_CLIENT_SECRET`.
 const CLIENT_ID: &str = "";
 const CLIENT_SECRET: &str = "";
 
@@ -39,8 +39,8 @@ pub struct Credentials {
 /// El cliente fijado al compilar o por entorno, si lo hay.
 pub fn built_in() -> Option<Credentials> {
     Some(Credentials {
-        id: setting("MIDULIVE_YOUTUBE_CLIENT_ID", option_env!("MIDULIVE_YOUTUBE_CLIENT_ID"), CLIENT_ID)?,
-        secret: setting("MIDULIVE_YOUTUBE_CLIENT_SECRET", option_env!("MIDULIVE_YOUTUBE_CLIENT_SECRET"), CLIENT_SECRET),
+        id: setting("ONDA_YOUTUBE_CLIENT_ID", option_env!("ONDA_YOUTUBE_CLIENT_ID"), CLIENT_ID)?,
+        secret: setting("ONDA_YOUTUBE_CLIENT_SECRET", option_env!("ONDA_YOUTUBE_CLIENT_SECRET"), CLIENT_SECRET),
     })
 }
 

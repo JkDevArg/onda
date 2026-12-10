@@ -95,7 +95,7 @@ impl BrowserCapture {
         let interval = Duration::from_nanos(1_000_000_000 / fps);
         let stop_ticker = stop.clone();
         let page_source = source.clone();
-        let spawned = std::thread::Builder::new().name("midulive-browser".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("onda-browser".into()).spawn(move || {
             let mut next = Instant::now();
             let mut awake = true;
             let mut requested_at = Instant::now();

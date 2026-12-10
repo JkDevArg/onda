@@ -3,7 +3,7 @@
 //!
 //! Se leen el perfil y la colección de escenas activos (`user.ini`), el servicio
 //! principal (`service.json`) y las salidas extra de Aitum Multistream. Lo que
-//! Midulive no sabe representar (lienzos secundarios, filtros, escenas anidadas…)
+//! Onda no sabe representar (lienzos secundarios, filtros, escenas anidadas…)
 //! no se importa y queda explicado en las notas del informe.
 
 use crate::config::{
@@ -295,7 +295,7 @@ fn parse_size(text: &str) -> Option<(f32, f32)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
-/// Proporción que aplica Midulive al capturar la pantalla: nunca mayor que el lienzo.
+/// Proporción que aplica Onda al capturar la pantalla: nunca mayor que el lienzo.
 fn capture_fit(pixels: (f32, f32), canvas: (f32, f32)) -> f32 {
     (canvas.0 / pixels.0.max(1.0)).min(canvas.1 / pixels.1.max(1.0)).min(1.0)
 }
@@ -420,7 +420,7 @@ impl Item {
             6 if visible.0 <= bw && visible.1 <= bh => visible,                // sólo reducir
             _ => (visible.0 * inner, visible.1 * inner),                       // encajar
         };
-        // Midulive siempre centra el contenido en su caja: con «encajar» centrado
+        // Onda siempre centra el contenido en su caja: con «encajar» centrado
         // basta con la caja de OBS, que además no depende del tamaño original.
         if self.bounds_type == 2 && self.bounds_align == 0 {
             return (bx, by, bw, bh);
@@ -434,7 +434,7 @@ impl Item {
 
 enum Mapped {
     /// Fuente de vídeo: tipo, tamaño original en OBS y factor de su recorte
-    /// para pasarlo a los píxeles que captura Midulive.
+    /// para pasarlo a los píxeles que captura Onda.
     Visual { kind: SourceKind, native: Option<(f32, f32)>, crop_factor: (f32, f32), opacity: f32 },
     /// Cuenta atrás de cd.twitch-countdown.com; `page` es el tamaño de la página.
     Countdown { countdown: Countdown, page: (f32, f32) },
@@ -470,7 +470,7 @@ impl Importer<'_> {
         self.canvas = (output.0 as f32, output.1 as f32);
         if base != output {
             self.note(format!(
-                "OBS componía a {}×{} y reescalaba a {}×{}: Midulive compone directamente a {}×{} (posiciones reescaladas)",
+                "OBS componía a {}×{} y reescalaba a {}×{}: Onda compone directamente a {}×{} (posiciones reescaladas)",
                 base.0, base.1, output.0, output.1, output.0, output.1
             ));
         }
@@ -546,7 +546,7 @@ impl Importer<'_> {
         if let Some(format) = format
             && format != "mp4"
         {
-            self.notes.push(format!("Grabación en «{format}» de OBS: Midulive graba en MP4"));
+            self.notes.push(format!("Grabación en «{format}» de OBS: Onda graba en MP4"));
         }
         if let Some(reconnect) = ini.flag("Output", "Reconnect") {
             out.auto_reconnect = reconnect;
@@ -572,7 +572,7 @@ impl Importer<'_> {
                     self.note(format!("Servicio principal «{name}»: no se conoce su servidor RTMP; no se importa"));
                 } else {
                     if settings["use_auth"].as_bool() == Some(true) {
-                        self.note("El servidor personalizado de OBS usa usuario y contraseña: Midulive no los admite");
+                        self.note("El servidor personalizado de OBS usa usuario y contraseña: Onda no los admite");
                     }
                     let label = if name.is_empty() { platform.label() } else { name };
                     targets.push((platform, label.to_string(), server.to_string(), key));
@@ -598,7 +598,7 @@ impl Importer<'_> {
             targets.push((platform_for(name, server), name.to_string(), server.to_string(), key.to_string()));
         }
 
-        // Emisiones del lienzo vertical: Midulive tiene un único lienzo.
+        // Emisiones del lienzo vertical: Onda tiene un único lienzo.
         let vertical = read_json(&obs.join("plugin_config").join("vertical-canvas").join("config.json"));
         let vertical_outputs = vertical["canvas"]
             .as_array()
@@ -607,7 +607,7 @@ impl Importer<'_> {
             .flat_map(|c| c["stream_outputs"].as_array().into_iter().flatten())
             .count();
         if vertical_outputs > 0 {
-            self.note(format!("{vertical_outputs} emisión(es) del lienzo vertical no importadas (Midulive tiene un solo lienzo)"));
+            self.note(format!("{vertical_outputs} emisión(es) del lienzo vertical no importadas (Onda tiene un solo lienzo)"));
         }
         targets
     }
@@ -939,7 +939,7 @@ impl Importer<'_> {
                     self.note(format!("«{name}»: el volteo no se importa"));
                 }
                 if item.bounds_type == 1 || item.bounds_type == 3 {
-                    self.note(format!("«{name}»: Midulive encaja sin deformar ni recortar (en OBS se estiraba o cubría la caja)"));
+                    self.note(format!("«{name}»: Onda encaja sin deformar ni recortar (en OBS se estiraba o cubría la caja)"));
                 }
                 let (x, y, w, h) = rect;
                 let mut out = Source::new(name, kind, (self.canvas.0 as u32, self.canvas.1 as u32));
@@ -977,7 +977,7 @@ impl Importer<'_> {
             self.mic(source, config);
             if count < scenes.len() {
                 self.note(format!(
-                    "El micrófono estaba en {count} de {} escenas de OBS; en Midulive suena en todas",
+                    "El micrófono estaba en {count} de {} escenas de OBS; en Onda suena en todas",
                     scenes.len()
                 ));
             }
@@ -994,7 +994,7 @@ impl Importer<'_> {
         }
         for (canvas, names) in skipped {
             self.notes.push(format!(
-                "Lienzo «{canvas}» no importado (Midulive tiene un único lienzo): {}",
+                "Lienzo «{canvas}» no importado (Onda tiene un único lienzo): {}",
                 names.join(", ")
             ));
         }
@@ -1022,7 +1022,7 @@ impl Importer<'_> {
             self.note(format!("Filtros de audio no soportados en «{name}»: {}", unsupported.join(", ")));
         }
         if volume > 1.5 {
-            self.note(format!("«{name}»: la ganancia de OBS supera el máximo de Midulive (150 %)"));
+            self.note(format!("«{name}»: la ganancia de OBS supera el máximo de Onda (150 %)"));
         }
         if let Some(device) = device
             && !self.machine.microphones().iter().any(|m| m == device)
@@ -1103,14 +1103,14 @@ pub fn import(obs: &Path, base: &Config, machine: &dyn Machine) -> Result<Import
 
 // ---------- Línea de órdenes ----------
 
-/// `midulive --import-obs [--obs-dir <carpeta>] [--dry-run]`
+/// `onda --import-obs [--obs-dir <carpeta>] [--dry-run]`
 pub fn cli(args: &[String]) -> i32 {
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let dir = value_of("--obs-dir").map(PathBuf::from).unwrap_or_else(default_dir);
     let dry_run = args.iter().any(|a| a == "--dry-run");
     if !dry_run && !args.iter().any(|a| a == "--force") && app_running() {
         eprintln!(
-            "Midulive está abierto: ciérralo antes de importar (al salir guarda su configuración y \
+            "Onda está abierto: ciérralo antes de importar (al salir guarda su configuración y \
              sobrescribiría la importada). Usa --force para importar igualmente."
         );
         return 1;
@@ -1149,11 +1149,11 @@ pub fn cli(args: &[String]) -> i32 {
     }
 }
 
-/// ¿Hay otra instancia de Midulive (la app, no esta orden) en marcha?
+/// ¿Hay otra instancia de Onda (la app, no esta orden) en marcha?
 fn app_running() -> bool {
     let own = std::process::id().to_string();
     std::process::Command::new("pgrep")
-        .args(["-x", "midulive"])
+        .args(["-x", "onda"])
         .output()
         .map(|out| String::from_utf8_lossy(&out.stdout).lines().any(|pid| pid.trim() != own))
         .unwrap_or(false)
@@ -1271,7 +1271,7 @@ mod tests {
 
     /// Instalación de OBS de prueba parecida a una real (claves inventadas).
     fn fixture() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("midulive-obs-{}", new_id()));
+        let dir = std::env::temp_dir().join(format!("onda-obs-{}", new_id()));
         write(&dir, "user.ini", "[Basic]\nProfileDir=Stream Config\nSceneCollectionFile=Directo.json\n");
         write(
             &dir,
