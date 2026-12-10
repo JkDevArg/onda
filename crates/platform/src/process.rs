@@ -1,127 +1,257 @@
-//! Información y ajustes del proceso: CPU, memoria, `sysctl`, entorno y
-//! actividades de energía.
+// SPDX-License-Identifier: GPL-3.0-only
+//! Hilos, prioridades, temporizador preciso y datos del proceso.
 
-use objc2::rc::Retained;
-use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
-use std::ffi::CString;
+use std::cell::RefCell;
+use std::time::Duration;
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, EXECUTION_STATE, SetThreadExecutionState,
+};
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Threading::{
+    AvSetMmThreadCharacteristicsW, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentProcess,
+    GetCurrentThread, GetProcessTimes, INFINITE, SetThreadPriority, SetWaitableTimer, THREAD_PRIORITY,
+    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST, TIMER_ALL_ACCESS,
+    WaitForSingleObject,
+};
+use windows::core::{HSTRING, PCWSTR, w};
 
-/// Ejecuta `work` en un hilo propio llamado `name` (con `autoreleasepool` y
-/// captura de pánicos). Si el sistema no puede crear más hilos, delega en la
-/// cola global de GCD para no perder el cierre de sesiones nativas ni bloquear
-/// un callback en curso.
+/// Lanza un hilo con nombre que no tumba la app si entra en pánico (el hook de
+/// pánico ya lo registró en el log).
 pub fn spawn_detached(name: &str, work: impl FnOnce() + Send + 'static) {
-    use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
-    use std::sync::{Arc, Mutex};
-    let clean: String = name.chars().filter(|&c| c != '\0').collect();
-    let slot = Arc::new(Mutex::new(Some(work)));
-    let inner = slot.clone();
-    let spawned = std::thread::Builder::new().name(clean).spawn(move || {
-        let work = inner.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(work) = work {
-            crate::from_system(work);
-        }
+    let result = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
     });
-    if let Err(e) = spawned {
-        log::error!("No se pudo crear el hilo {name}: {e}; se ejecuta en la cola global");
-        let work = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(work) = work {
-            DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility))
-                .exec_async(move || crate::from_system(work));
-        }
+    if let Err(e) = result {
+        log::error!("no se pudo crear el hilo {name}: {e}");
     }
 }
 
-/// Segundos de CPU (usuario + sistema) que lleva consumidos el proceso.
-pub fn cpu_time_secs() -> f64 {
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-    // SAFETY: `usage` es una estructura rusage que getrusage rellena.
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
-        return 0.0;
-    }
-    // SAFETY: estructura de enteros: inicializada a cero y rellenada por el sistema.
-    let usage = unsafe { usage.assume_init() };
-    let secs = |tv: libc::timeval| tv.tv_sec as f64 + tv.tv_usec as f64 / 1e6;
-    secs(usage.ru_utime) + secs(usage.ru_stime)
-}
-
-/// Clase de calidad de servicio (QoS) de un hilo.
+/// Prioridad de un hilo, con los mismos nombres que tenía la versión de macOS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreadQos {
-    /// Plazos de cada frame o bloque de audio: núcleos de rendimiento y
-    /// temporizadores sin holgura (un `sleep` despierta a su hora).
+    /// Composición de video: MMCSS "Games" + prioridad más alta.
     UserInteractive,
-    /// Trabajo que alguien espera (decodificar vídeo, enviar a la red).
+    /// Trabajo que el usuario espera (envío RTMP, codificación).
     UserInitiated,
-    /// Trabajo de fondo sin plazo estricto.
+    /// Trabajo de fondo (grabación, limpieza).
     Utility,
+    /// Mezcla de audio: MMCSS "Pro Audio".
+    Audio,
 }
 
-/// Fija la QoS del hilo actual. Devuelve `false` si el sistema la rechaza.
+/// Ajusta la prioridad del hilo actual. Devuelve `false` si el sistema la rechazó.
 pub fn set_thread_qos(qos: ThreadQos) -> bool {
-    let class = match qos {
-        ThreadQos::UserInteractive => libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
-        ThreadQos::UserInitiated => libc::qos_class_t::QOS_CLASS_USER_INITIATED,
-        ThreadQos::Utility => libc::qos_class_t::QOS_CLASS_UTILITY,
+    let (mmcss, priority): (Option<PCWSTR>, THREAD_PRIORITY) = match qos {
+        ThreadQos::UserInteractive => (Some(w!("Games")), THREAD_PRIORITY_HIGHEST),
+        ThreadQos::Audio => (Some(w!("Pro Audio")), THREAD_PRIORITY_HIGHEST),
+        ThreadQos::UserInitiated => (None, THREAD_PRIORITY_ABOVE_NORMAL),
+        ThreadQos::Utility => (None, THREAD_PRIORITY_BELOW_NORMAL),
     };
-    // SAFETY: sólo cambia la QoS del hilo que llama; no recibe punteros.
-    unsafe { libc::pthread_set_qos_class_self_np(class, 0) == 0 }
-}
-
-/// Memoria física del proceso («Memoria» del Monitor de Actividad), en bytes.
-pub fn phys_footprint() -> Option<u64> {
-    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
-    // SAFETY: `info` tiene el tamaño de rusage_info_v2, el formato pedido.
-    let rc = unsafe {
-        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast::<libc::rusage_info_t>())
-    };
-    // SAFETY: estructura de enteros: inicializada a cero y rellenada por el sistema.
-    (rc == 0).then(|| unsafe { info.assume_init() }.ri_phys_footprint)
-}
-
-fn sysctl_raw(name: &str, buf: Option<&mut [u8]>) -> Option<usize> {
-    let name = CString::new(name).ok()?;
-    let (ptr, mut size) = match buf {
-        Some(buf) => (buf.as_mut_ptr().cast::<libc::c_void>(), buf.len()),
-        None => (std::ptr::null_mut(), 0),
-    };
-    // SAFETY: nombre terminado en nulo; `ptr` es nulo (consulta de tamaño) o
-    // apunta a `size` bytes escribibles.
-    let rc = unsafe { libc::sysctlbyname(name.as_ptr(), ptr, &mut size, std::ptr::null_mut(), 0) };
-    (rc == 0).then_some(size)
-}
-
-/// Valor de texto de `sysctl` (`machdep.cpu.brand_string`…).
-pub fn sysctl_string(name: &str) -> Option<String> {
-    let size = sysctl_raw(name, None)?;
-    let mut buf = vec![0u8; size];
-    let size = sysctl_raw(name, Some(&mut buf))?;
-    buf.truncate(buf.iter().position(|&b| b == 0).unwrap_or(size.min(buf.len())));
-    String::from_utf8(buf).ok()
-}
-
-/// Valor numérico de `sysctl` (de 4 u 8 bytes).
-pub fn sysctl_u64(name: &str) -> Option<u64> {
-    let mut value = [0u8; 8];
-    match sysctl_raw(name, Some(&mut value))? {
-        8 => Some(u64::from_ne_bytes(value)),
-        4 => Some(u32::from_ne_bytes(value[..4].try_into().ok()?) as u64),
-        _ => None,
+    if let Some(task) = mmcss {
+        let mut index = 0u32;
+        // SAFETY: `task` es una cadena estática terminada en NUL y `index` vive
+        // durante la llamada. El handle MMCSS se deja abierto a propósito: se
+        // libera solo al terminar el hilo, que es lo que queremos.
+        let registered = unsafe { AvSetMmThreadCharacteristicsW(task, &mut index) };
+        if let Err(e) = registered {
+            log::debug!("MMCSS no disponible: {e}");
+        }
     }
+    // SAFETY: GetCurrentThread devuelve un pseudo-handle válido del hilo actual.
+    unsafe { SetThreadPriority(GetCurrentThread(), priority) }.is_ok()
 }
 
-/// Actividad de `NSProcessInfo`: dura lo que el valor.
-pub struct Activity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+struct Timer(HANDLE);
 
-impl Activity {
-    pub fn begin(options: NSActivityOptions, reason: &NSString) -> Self {
-        objc2::rc::autoreleasepool(|_| Self(NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, reason)))
-    }
-}
-
-impl Drop for Activity {
+impl Drop for Timer {
     fn drop(&mut self) {
-        // SAFETY: es el token que devolvió beginActivityWithOptions:reason:, y se termina una vez.
-        objc2::rc::autoreleasepool(|_| unsafe { NSProcessInfo::processInfo().endActivity(&self.0) });
+        // SAFETY: el handle lo creó CreateWaitableTimerExW y sólo se cierra aquí.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+thread_local! {
+    static TIMER: RefCell<Option<Timer>> = const { RefCell::new(None) };
+}
+
+fn high_resolution_timer() -> Option<HANDLE> {
+    TIMER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            // SAFETY: sin atributos ni nombre; el handle devuelto queda en `Timer`.
+            let created = unsafe {
+                CreateWaitableTimerExW(None, PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+            };
+            *slot = created.ok().map(Timer);
+        }
+        slot.as_ref().map(|t| t.0)
+    })
+}
+
+/// Duerme `d` con precisión de submilisegundo. `thread::sleep` en Windows
+/// redondea a la resolución del reloj del sistema (~15,6 ms), lo que a 60 fps
+/// produce tirones; el temporizador de alta resolución no.
+pub fn precise_sleep(d: Duration) {
+    if d.is_zero() {
+        return;
+    }
+    let Some(timer) = high_resolution_timer() else {
+        std::thread::sleep(d);
+        return;
+    };
+    // Tiempo relativo en unidades de 100 ns (negativo = relativo).
+    let due = -((d.as_nanos() / 100).max(1) as i64);
+    // SAFETY: `timer` es un handle válido de este hilo y `due` vive durante la llamada.
+    let armed = unsafe { SetWaitableTimer(timer, &due, 0, None, None, false) };
+    if armed.is_err() {
+        std::thread::sleep(d);
+        return;
+    }
+    // SAFETY: esperar un handle válido.
+    unsafe { WaitForSingleObject(timer, INFINITE) };
+}
+
+fn filetime_secs(t: FILETIME) -> f64 {
+    ((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)) as f64 / 1e7
+}
+
+/// Segundos de CPU (usuario + núcleo) que lleva consumidos el proceso.
+pub fn cpu_time_secs() -> f64 {
+    let (mut creation, mut exit, mut kernel, mut user) = Default::default();
+    // SAFETY: pseudo-handle del proceso actual y punteros a variables locales.
+    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut creation, &mut exit, &mut kernel, &mut user) };
+    if ok.is_err() {
+        return 0.0;
+    }
+    filetime_secs(kernel) + filetime_secs(user)
+}
+
+/// Memoria privada comprometida del proceso, en bytes.
+pub fn phys_footprint() -> Option<u64> {
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    // SAFETY: la estructura EX empieza con PROCESS_MEMORY_COUNTERS y `cb` declara su tamaño real.
+    let ok = unsafe {
+        GetProcessMemoryInfo(GetCurrentProcess(), (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(), size)
+    };
+    ok.ok().map(|_| counters.PrivateUsage as u64)
+}
+
+/// Mantiene el equipo y la pantalla despiertos mientras existe (durante una emisión).
+pub struct KeepAwake(EXECUTION_STATE);
+
+impl KeepAwake {
+    pub fn begin(reason: &str) -> KeepAwake {
+        log::debug!("evitando la suspensión: {reason}");
+        // SAFETY: sólo cambia el estado de ejecución del hilo actual.
+        let previous = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
+        KeepAwake(previous)
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        // SAFETY: restaura el estado anterior (ES_CONTINUOUS sin requisitos si no había).
+        unsafe { SetThreadExecutionState(if self.0.0 == 0 { ES_CONTINUOUS } else { self.0 }) };
+    }
+}
+
+fn registry_string(key: PCWSTR, value: PCWSTR) -> Option<String> {
+    let mut buf = [0u16; 256];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: `buf` y `len` describen un búfer válido; RRF_RT_REG_SZ garantiza el NUL final.
+    let status = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len))
+    };
+    status.is_ok().then(|| {
+        let chars = (len as usize / 2).saturating_sub(1);
+        String::from_utf16_lossy(&buf[..chars]).trim().to_owned()
+    })
+}
+
+fn registry_dword(key: PCWSTR, value: PCWSTR) -> Option<u32> {
+    let mut data = 0u32;
+    let mut len = 4u32;
+    // SAFETY: `data` es un DWORD válido y `len` su tamaño.
+    let status = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_DWORD, None, Some((&mut data as *mut u32).cast()), Some(&mut len))
+    };
+    status.is_ok().then_some(data)
+}
+
+/// Versión de Windows, p. ej. "Windows 11 24H2 (10.0.26300)".
+pub fn os_version() -> String {
+    let key = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let build: u32 = registry_string(key, w!("CurrentBuildNumber")).and_then(|b| b.parse().ok()).unwrap_or(0);
+    let major = if build >= 22000 { 11 } else { 10 };
+    let display = registry_string(key, w!("DisplayVersion")).unwrap_or_default();
+    let ubr = registry_dword(key, w!("UBR")).unwrap_or(0);
+    format!("Windows {major} {display} (10.0.{build}.{ubr})").replace("  ", " ")
+}
+
+/// Nombre comercial del procesador.
+pub fn cpu_name() -> String {
+    registry_string(w!(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"), w!("ProcessorNameString"))
+        .unwrap_or_else(|| "CPU desconocida".to_owned())
+}
+
+/// Fija el AppUserModelID del proceso (agrupa ventanas e íconos en la barra de tareas).
+pub fn set_app_id(id: &str) -> bool {
+    let id = HSTRING::from(id);
+    // SAFETY: `id` es una cadena terminada en NUL que vive durante la llamada.
+    unsafe { windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(&id) }.is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn precise_sleep_jitter() {
+        let target = Duration::from_micros(16_667);
+        let mut errors: Vec<f64> = (0..300)
+            .map(|_| {
+                let start = Instant::now();
+                precise_sleep(target);
+                (start.elapsed().as_secs_f64() - target.as_secs_f64()).abs() * 1000.0
+            })
+            .collect();
+        errors.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let p99 = errors[(errors.len() * 99) / 100 - 1];
+        assert!(p99 < 2.0, "p99 del error = {p99:.3} ms");
+    }
+
+    #[test]
+    fn spawn_detached_survives_panic() {
+        spawn_detached("onda-test-panic", || panic!("pánico de prueba"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_detached("onda-test-ok", move || tx.send(42).unwrap());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 42);
+    }
+
+    #[test]
+    fn cpu_and_memory_are_positive() {
+        let mut x = 0u64;
+        for i in 0..5_000_000u64 {
+            x = x.wrapping_add(i * i);
+        }
+        std::hint::black_box(x);
+        assert!(cpu_time_secs() > 0.0);
+        assert!(phys_footprint().unwrap() > 0);
+    }
+
+    #[test]
+    fn os_and_cpu_names() {
+        assert!(os_version().starts_with("Windows "), "{}", os_version());
+        assert!(!cpu_name().is_empty());
+    }
+
+    #[test]
+    fn keep_awake_and_qos_do_not_fail() {
+        let _awake = KeepAwake::begin("prueba");
+        assert!(set_thread_qos(ThreadQos::Utility));
     }
 }
