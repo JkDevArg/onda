@@ -127,7 +127,7 @@ const MAX_IN_FLIGHT: usize = 16;
 const FULL_WAIT: Duration = Duration::from_secs(1);
 
 /// Inicia Media Foundation (una vez por proceso) en el apartamento MTA.
-fn startup() -> anyhow::Result<()> {
+pub(crate) fn startup() -> anyhow::Result<()> {
     static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
     STARTED
         .get_or_init(|| {

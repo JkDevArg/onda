@@ -1,4 +1,4 @@
-//! Mezclador de audio (48 kHz estéreo float) y codificador AAC-LC (AudioToolbox).
+//! Mezclador de audio (48 kHz estéreo float) y codificador AAC-LC (Media Foundation).
 
 use super::flv::{self, MediaPacket};
 use super::voice::{ClipDetector, LIMITER_LOOKAHEAD, Limiter, VoiceChain};
@@ -566,8 +566,8 @@ fn aac_encoder(rate: u32, bitrate_kbps: u32) -> Result<AacEncoder> {
         Err(status) => bail!(
             "{}",
             trf!(
-                "No se pudo crear el codificador AAC (AudioToolbox {status})",
-                "Could not create the AAC encoder (AudioToolbox {status})"
+                "No se pudo crear el codificador AAC (Media Foundation {status:#x})",
+                "Could not create the AAC encoder (Media Foundation {status:#x})"
             )
         ),
     }
@@ -614,7 +614,7 @@ impl Encoding {
     }
 
     /// Muestras que separan el siguiente bloque PCM del siguiente paquete AAC:
-    /// las que retiene AudioToolbox y la anticipación del limitador. El PTS se
+    /// las que retiene el codificador y la anticipación del limitador. El PTS se
     /// adelanta en esa cantidad para que el audio siga en sincronía con el vídeo.
     fn pending_samples(&self) -> i64 {
         let at_rate = |samples: u64| (samples * u64::from(self.rate) / u64::from(SAMPLE_RATE)) as i64;
@@ -651,7 +651,7 @@ impl Encoding {
         };
         self.next_sample = Some(next);
         self.blocks += 1;
-        // AudioToolbox puede consumir varios bloques antes de devolver el primero.
+        // El codificador puede consumir varios bloques antes de devolver el primero.
         // El PTS sigue a la primera muestra del paquete, no a la llamada al codificador.
         match self.encoder.encode(mix) {
             Ok(Some(aac)) => {
@@ -869,18 +869,17 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Task 10: AAC con Media Foundation"]
     fn aac_encodes_blocks_at_requested_bitrate() {
         let (produced, avg_low) = encode_noise(96);
         assert!(produced >= 58, "sólo {produced} paquetes AAC");
-        let (_, avg_high) = encode_noise(256);
-        // 96 kbps ≈ 256 bytes/paquete; 256 kbps ≈ 683 bytes/paquete.
+        // 192 kbps es el máximo del codificador AAC de Windows.
+        let (_, avg_high) = encode_noise(192);
+        // 96 kbps ≈ 256 bytes/paquete; 192 kbps ≈ 512 bytes/paquete.
         assert!((180..330).contains(&avg_low), "96 kbps → {avg_low} bytes");
-        assert!((520..800).contains(&avg_high), "256 kbps → {avg_high} bytes");
+        assert!((400..620).contains(&avg_high), "192 kbps → {avg_high} bytes");
     }
 
     #[test]
-    #[ignore = "Task 10: AAC con Media Foundation"]
     fn aac_reanchors_to_session_time_after_repeated_mixer_stalls() {
         let mixer = Mixer {
             mic: Arc::default(), system: Arc::default(), media: Mutex::default(),
@@ -911,7 +910,6 @@ mod tests {
 
     /// Instagram recibe el audio a 44,1 kHz: el mismo, con el mismo reloj.
     #[test]
-    #[ignore = "Task 10: AAC con Media Foundation"]
     fn a_second_rate_keeps_the_clock_of_the_first() {
         let mixer = Mixer {
             mic: Arc::default(), system: Arc::default(), media: Mutex::default(),
@@ -941,7 +939,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Task 10: AAC con Media Foundation"]
     fn manual_resync_keeps_shared_aac_continuous_for_recording() {
         let encode = |resync: bool| {
             let mixer = Mixer {
