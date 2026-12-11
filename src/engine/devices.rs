@@ -1,13 +1,14 @@
 //! Captura nativa en Windows: Windows Graphics Capture (pantallas y ventanas),
 //! WASAPI (micrófonos y audio del sistema) y Media Foundation (cámaras).
 //!
-//! Pantallas y ventanas ya se capturan (Task 4); el audio (Task 10) y las
+//! Pantallas y ventanas (Task 4) y el audio (Task 10) ya se capturan; las
 //! cámaras (Task 11) siguen en stub: avisan una vez y no entregan nada.
 
 use super::audio::AudioInput;
 use super::capture::FrameSlot;
 use crate::config::VideoSettings;
 use platform::capture::{ScreenStream, StreamOptions, StreamTarget};
+use platform::wasapi::{AudioStream, AudioTarget};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -104,12 +105,12 @@ pub fn list_cameras() -> Vec<DeviceInfo> {
 }
 
 pub fn list_microphones() -> Vec<DeviceInfo> {
-    Vec::new()
+    platform::wasapi::list_inputs().into_iter().map(|d| DeviceInfo { id: d.id, name: d.name }).collect()
 }
 
 /// Micrófono por defecto del sistema.
 pub fn default_microphone() -> Option<DeviceInfo> {
-    None
+    platform::wasapi::default_input().map(|d| DeviceInfo { id: d.id, name: d.name })
 }
 
 /// Nombre aproximado de un dispositivo que no está conectado, sacado de su id.
@@ -174,13 +175,16 @@ impl ScreenCapture {
     pub fn start(
         target: ScreenTarget,
         slot: Option<Arc<FrameSlot>>,
-        _audio: Option<Arc<AudioInput>>,
+        audio: Option<Arc<AudioInput>>,
         video: &VideoSettings,
         active: Option<Arc<AtomicBool>>,
     ) -> Self {
         let cancelled = Arc::new(AtomicBool::new(false));
         let Some(slot) = slot.filter(|_| !matches!(target, ScreenTarget::SystemAudio)) else {
-            super::not_yet_on_windows("audio del sistema", &format!("{target:?}"));
+            match audio {
+                Some(input) => spawn_system_audio(input, cancelled.clone()),
+                None => log::warn!("Captura de {target:?} sin imagen ni audio: no hay nada que capturar"),
+            }
             return Self { cancelled };
         };
         let fps = video.fps.max(1);
@@ -253,6 +257,47 @@ fn open_stream(target: &ScreenTarget, fps: u32, slot: &Arc<FrameSlot>, cancelled
     }
 }
 
+/// Lo que suena en el equipo hacia `input` hasta que se cancele; si el
+/// dispositivo de salida desaparece o cambia, se vuelve a abrir.
+fn spawn_system_audio(input: Arc<AudioInput>, cancelled: Arc<AtomicBool>) {
+    let spawned = std::thread::Builder::new().name("onda-system-audio".into()).spawn(move || {
+        let mut stream: Option<AudioStream> = None;
+        let mut next_try = Instant::now();
+        let mut warned = false;
+        while !cancelled.load(Ordering::Relaxed) {
+            if stream.as_ref().is_some_and(AudioStream::failed) {
+                log::info!("La captura del audio del sistema se cortó; se reabrirá");
+                stream = None;
+            }
+            if stream.is_none() && Instant::now() >= next_try {
+                let sink_input = input.clone();
+                let sink: platform::wasapi::BlockSink = Arc::new(move |block| push_block(&sink_input, block));
+                match AudioStream::start(AudioTarget::Loopback, sink) {
+                    Ok(open) => {
+                        log::info!("Capturando el audio del sistema");
+                        stream = Some(open);
+                        warned = false;
+                    }
+                    Err(e) => {
+                        if !warned {
+                            log::warn!("No se pudo capturar el audio del sistema: {e:#}; se reintentará");
+                            warned = true;
+                        }
+                        next_try = Instant::now() + RETRY_AFTER;
+                    }
+                }
+            }
+            std::thread::sleep(WATCH_EVERY);
+        }
+        if let Some(mut open) = stream {
+            open.stop();
+        }
+    });
+    if let Err(e) = spawned {
+        log::error!("No se pudo iniciar el hilo del audio del sistema: {e}");
+    }
+}
+
 impl Drop for ScreenCapture {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
@@ -261,25 +306,119 @@ impl Drop for ScreenCapture {
 
 // ---------- Cámara y micrófono ----------
 
+/// Lleva un paquete de WASAPI a la entrada: 48 kHz tal cual (mono duplicado,
+/// más de dos canales → delantero izquierdo y derecho); otra frecuencia, remuestreada.
+pub(super) fn push_block(input: &AudioInput, block: &platform::wasapi::AudioBlock) {
+    let channels = usize::from(block.channels);
+    if channels == 0 {
+        return;
+    }
+    if block.rate == super::audio::SAMPLE_RATE {
+        input.push_interleaved(block.samples, channels, Some(block.time));
+        return;
+    }
+    let samples = block.samples;
+    let right = usize::from(channels > 1);
+    input.push_resampled(samples.len() / channels, block.rate, Some(block.time), |i| {
+        [samples[i * channels], samples[i * channels + right]]
+    });
+}
+
+/// Tras un intento fallido de abrir el micrófono, cuándo se reintenta.
+const REOPEN_AFTER: Duration = Duration::from_secs(3);
+/// Sin paquetes durante este tiempo, la captura se da por colgada y se reabre
+/// (WASAPI entrega paquetes aunque haya silencio).
+const STALLED_AFTER: Duration = Duration::from_secs(3);
+
+/// Cómo quedó abierto el micrófono, para decidir si se reabre.
+#[derive(Clone, Copy, Debug)]
+enum MicOpened<'a> {
+    /// No se pudo abrir; `retry_due`: ya pasó la espera entre intentos.
+    Failed { retry_due: bool },
+    /// Abierto en `device`; `broken`: falló o dejó de entregar audio.
+    Running { device: &'a str, broken: bool },
+}
+
+/// Si hay que reabrir el micrófono. `target`: el dispositivo que tocaría abrir
+/// ahora (el elegido si está conectado; si no, el predeterminado); `chosen`:
+/// el usuario eligió uno. En directo (`follow_default` falso) no se cambia al
+/// nuevo predeterminado del sistema mientras el abierto funcione, pero sí se
+/// recupera el elegido cuando vuelve.
+fn mic_needs_restart(opened: MicOpened, target: Option<&str>, chosen: bool, follow_default: bool) -> bool {
+    match opened {
+        MicOpened::Failed { retry_due } => retry_due && target.is_some(),
+        MicOpened::Running { broken: true, .. } => true,
+        MicOpened::Running { device, .. } => target.is_some_and(|t| t != device) && (chosen || follow_default),
+    }
+}
+
+/// El dispositivo que toca abrir: el elegido si está conectado; si no, el predeterminado.
+fn mic_target(chosen: Option<&str>) -> Option<String> {
+    let inputs = platform::wasapi::list_inputs();
+    chosen
+        .and_then(|id| inputs.iter().find(|d| d.id == id))
+        .or_else(|| inputs.iter().find(|d| d.is_default))
+        .map(|d| d.id.clone())
+}
+
+struct MicStream {
+    stream: AudioStream,
+    /// Último paquete recibido.
+    seen: Arc<parking_lot::Mutex<Instant>>,
+}
+
 pub struct AvCapture {
     video: bool,
+    chosen: Option<String>,
+    mic: Option<MicStream>,
+    opened_at: Instant,
 }
 
 impl AvCapture {
     /// `active`: si alguien usa los frames. `canvas`: alto y fps del lienzo.
     pub fn camera(device_id: &str, _slot: Arc<FrameSlot>, _canvas: (u32, u32), _active: Arc<AtomicBool>) -> Self {
         super::not_yet_on_windows("cámara", device_id);
-        Self { video: true }
+        Self { video: true, chosen: Some(device_id.to_string()), mic: None, opened_at: Instant::now() }
     }
 
-    pub fn microphone(device_id: Option<&str>, _input: Arc<AudioInput>) -> Self {
-        super::not_yet_on_windows("micrófono", device_id.unwrap_or("predeterminado"));
-        Self { video: false }
+    /// Abre el micrófono elegido o, si no está conectado, el predeterminado.
+    pub fn microphone(device_id: Option<&str>, input: Arc<AudioInput>) -> Self {
+        let chosen = device_id.map(str::to_string);
+        let target = mic_target(device_id);
+        let seen = Arc::new(parking_lot::Mutex::new(Instant::now()));
+        let sink_seen = seen.clone();
+        let sink: platform::wasapi::BlockSink = Arc::new(move |block| {
+            *sink_seen.lock() = Instant::now();
+            push_block(&input, block);
+        });
+        let mic = match AudioStream::start(AudioTarget::Input(target.clone()), sink) {
+            Ok(stream) => {
+                log::info!("Capturando el micrófono {}", stream.device_id());
+                Some(MicStream { stream, seen })
+            }
+            Err(e) => {
+                log::warn!("No se pudo abrir el micrófono ({}): {e:#}", target.as_deref().unwrap_or("predeterminado"));
+                None
+            }
+        };
+        Self { video: false, chosen, mic, opened_at: Instant::now() }
     }
 
-    /// Hay que reabrir la captura. El stub nunca se reabre.
-    pub fn needs_restart(&self, _follow_default: bool) -> bool {
-        false
+    /// Hay que reabrir la captura (ver `mic_needs_restart`). La cámara (stub)
+    /// nunca se reabre.
+    pub fn needs_restart(&self, follow_default: bool) -> bool {
+        if self.video {
+            return false;
+        }
+        let opened = match &self.mic {
+            None => MicOpened::Failed { retry_due: self.opened_at.elapsed() >= REOPEN_AFTER },
+            Some(mic) => MicOpened::Running {
+                device: mic.stream.device_id(),
+                broken: mic.stream.failed() || mic.seen.lock().elapsed() >= STALLED_AFTER,
+            },
+        };
+        let target = mic_target(self.chosen.as_deref());
+        mic_needs_restart(opened, target.as_deref(), self.chosen.is_some(), follow_default)
     }
 
     pub fn is_camera(&self) -> bool {
@@ -334,6 +473,85 @@ mod tests {
         drop(capture);
         let frame = slot.get().expect("llega un frame de la pantalla");
         assert_eq!((frame.width() as u32, frame.height() as u32), (main.width, main.height));
+    }
+
+    fn block(samples: &[f32], channels: u16, rate: u32) -> platform::wasapi::AudioBlock<'_> {
+        platform::wasapi::AudioBlock { samples, channels, rate, time: Instant::now() }
+    }
+
+    #[test]
+    fn mono_44100_becomes_48k_stereo() {
+        let input = AudioInput::default();
+        let samples: Vec<f32> = (0..4410).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
+        push_block(&input, &block(&samples, 1, 44_100));
+        let out = input.buffered();
+        assert!((4798..=4802).contains(&out.len()), "{} frames", out.len());
+        assert!(out.iter().all(|[l, r]| l == r));
+        assert!(out.iter().any(|[l, _]| *l > 0.4));
+    }
+
+    #[test]
+    fn six_channels_take_front_pair() {
+        let input = AudioInput::default();
+        let samples: Vec<f32> = (0..480).flat_map(|_| [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]).collect();
+        push_block(&input, &block(&samples, 6, 48_000));
+        let out = input.buffered();
+        assert_eq!(out.len(), 480);
+        assert!(out.iter().all(|&s| s == [0.1, 0.2]));
+    }
+
+    #[test]
+    fn a_working_mic_on_the_right_device_stays_open() {
+        let opened = MicOpened::Running { device: "a", broken: false };
+        assert!(!mic_needs_restart(opened, Some("a"), true, true));
+        assert!(!mic_needs_restart(opened, Some("a"), false, false));
+    }
+
+    #[test]
+    fn a_broken_or_stalled_mic_is_reopened() {
+        let opened = MicOpened::Running { device: "a", broken: true };
+        assert!(mic_needs_restart(opened, Some("a"), false, false));
+    }
+
+    #[test]
+    fn the_chosen_mic_is_taken_back_when_it_returns() {
+        // Se abrió el predeterminado porque el elegido no estaba; vuelve a estar.
+        let opened = MicOpened::Running { device: "default", broken: false };
+        assert!(mic_needs_restart(opened, Some("chosen"), true, false), "incluso en directo");
+    }
+
+    #[test]
+    fn a_new_system_default_is_followed_only_off_air() {
+        let opened = MicOpened::Running { device: "old", broken: false };
+        assert!(mic_needs_restart(opened, Some("new"), false, true));
+        assert!(!mic_needs_restart(opened, Some("new"), false, false), "en directo no se cambia");
+    }
+
+    #[test]
+    fn a_failed_open_is_retried_only_after_the_wait_and_with_a_device() {
+        assert!(!mic_needs_restart(MicOpened::Failed { retry_due: false }, Some("a"), false, true));
+        assert!(!mic_needs_restart(MicOpened::Failed { retry_due: true }, None, false, true), "sin micros no hay nada que abrir");
+        assert!(mic_needs_restart(MicOpened::Failed { retry_due: true }, Some("a"), false, true));
+    }
+
+    #[test]
+    #[ignore = "hw: abre el micrófono predeterminado (no guarda nada)"]
+    fn microphone_capture_feeds_the_input() {
+        let input = Arc::new(AudioInput::default());
+        let mic = AvCapture::microphone(None, input.clone());
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!mic.needs_restart(false), "recién abierto y funcionando");
+        drop(mic);
+        assert!(input.buffered().len() > 4800, "llegan al menos 100 ms de audio");
+    }
+
+    #[test]
+    fn microphones_are_listed_with_the_default_among_them() {
+        let mics = list_microphones();
+        if let Some(default) = default_microphone() {
+            assert!(mics.contains(&default));
+        }
+        assert!(mics.iter().all(|m| !m.id.is_empty() && !m.name.is_empty()));
     }
 
     #[test]

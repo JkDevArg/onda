@@ -432,6 +432,12 @@ impl AudioInput {
         self.push_with(frames, Some(at), |i| [left[i], right[i]]);
     }
 
+    /// Lo que hay en el anillo (pruebas de otros módulos).
+    #[cfg(test)]
+    pub(super) fn buffered(&self) -> Vec<[f32; CHANNELS]> {
+        self.buf.lock().samples.iter().copied().collect()
+    }
+
     pub fn push_i16_interleaved(&self, samples: &[i16], channels: usize, at: Option<Instant>) {
         self.reset_resampler_if_needed();
         let s = |v: i16| v as f32 / 32768.0;

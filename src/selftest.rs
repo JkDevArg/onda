@@ -166,6 +166,10 @@ pub fn run(args: &[String]) -> i32 {
         }
         source.effects.remove_background = args.iter().any(|a| a == "--remove-bg");
     }
+    if args.iter().any(|a| a == "--system-audio") {
+        // Lo que suena en el equipo, sin capturar la pantalla.
+        config.audio.system_enabled = true;
+    }
     if args.iter().any(|a| a == "--mic") {
         config.audio.mic_enabled = true;
         config.audio.mic_device = value_of("--mic-id");

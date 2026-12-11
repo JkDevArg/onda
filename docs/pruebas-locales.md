@@ -47,6 +47,8 @@ cargo run --release -- --selftest --secs 20 --snapshot "$env:TEMP\onda-selftest.
 | `--snapshot ruta.png` | guarda el último frame de la vista previa |
 | `--1080p30` / `--1080p60` | lienzo 1920×1080 (por defecto 1280×720 a 30 fps, 2500 kbps) |
 | `--software` | fuerza el H.264 por software |
+| `--mic` / `--mic-id ID` | añade el micrófono predeterminado (o ese) en vez del tono |
+| `--system-audio` | añade lo que suena en el equipo (sin capturar la pantalla) |
 
 Sin argumento `rtmp…` solo graba: sirve sin MediaMTX.
 

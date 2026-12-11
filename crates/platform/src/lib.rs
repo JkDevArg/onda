@@ -19,6 +19,7 @@ pub mod input;
 pub mod net;
 pub mod process;
 pub mod sys;
+pub mod wasapi;
 
 /// Equivalente en Windows de `objc2::rc::autoreleasepool`: no hay pool que
 /// vaciar, así que sólo ejecuta `f`. Se conserva para no tocar las llamadas.

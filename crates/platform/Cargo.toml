@@ -12,6 +12,8 @@ name = "platform"
 [dependencies]
 anyhow = "1.0.104"
 log = "0.4.35"
+# Para `#[implement]` (manejador COM del loopback por proceso); la misma versión que usa `windows`.
+windows-core = "0.62.2"
 
 [dependencies.windows]
 version = "0.62"
@@ -19,6 +21,7 @@ features = [
     "Foundation",
     "Graphics_Capture",
     "Graphics_DirectX_Direct3D11",
+    "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct3D",
@@ -28,6 +31,7 @@ features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
     "Win32_Networking_WinSock",
     "Win32_Security",
@@ -48,5 +52,6 @@ features = [
     "Win32_System_WinRT_Graphics_Capture",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ]
