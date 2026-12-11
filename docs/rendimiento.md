@@ -94,9 +94,24 @@ preview a 1280×720 en el hilo del compositor (`publishing_costs_less_than_readi
 
 Además, la UI ya no crea una imagen de GPUI con cada frame ni la sube al atlas de la ventana.
 El ahorro solo se nota cuando el preview cambia: con una escena estática el compositor no
-lo vuelve a pintar. La medición con la ventana abierta (CPU del proceso con
-`ONDA_PREVIEW_CPU=1` frente a sin ella) queda pendiente: hay que abrir la ventana de Onda
-en la pantalla.
+lo vuelve a pintar.
+
+### Con la ventana abierta
+
+Onda en release con la ventana a 1336×868, el preview en modo ahorro (30 fps, tope de
+1280×720) y una escena que cambia en cada frame: un patrón de prueba sintético
+(`ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=30`) reproducido en bucle con `ffplay` y
+capturado como ventana a todo el lienzo de 1920×1080. Sin emitir ni grabar, sin micrófono.
+60 s por ruta, a partir de los 10 s de arrancar, con un perfil aparte (`ONDA_CONFIG_DIR`):
+
+| Ruta | CPU (% de un núcleo, media / máx.) | Memoria privada (MB, media) | GPU 3D (%) |
+| --- | ---: | ---: | ---: |
+| Textura compartida | 5,1 / 13,9 | 116 | 2,3 |
+| Copia a la CPU (`ONDA_PREVIEW_CPU=1`) | 6,7 / 17,0 | 133 | 2,7 |
+
+La textura compartida ahorra un 23 % de CPU del proceso y unos 18 MB, y las dos rutas
+pintan el preview igual. Con 20 núcleos lógicos, las dos se quedan por debajo del 1 % del
+total.
 
 ## Cómo repetirlo
 
