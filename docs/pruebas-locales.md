@@ -49,6 +49,9 @@ cargo run --release -- --selftest --secs 20 --snapshot "$env:TEMP\onda-selftest.
 | `--software` | fuerza el H.264 por software |
 | `--mic` / `--mic-id ID` | añade el micrófono predeterminado (o ese) en vez del tono |
 | `--system-audio` | añade lo que suena en el equipo (sin capturar la pantalla) |
+| `--display` / `--display-full` | añade la pantalla (en un recuadro, o a lienzo completo con `--display-full`) y el audio del sistema |
+| `--kbps N` | otro bitrate de vídeo |
+| `--no-record` | sólo emite, sin grabar ni verificar el MP4 |
 
 Sin argumento `rtmp…` solo graba: sirve sin MediaMTX.
 

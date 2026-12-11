@@ -22,6 +22,8 @@ pub fn run(args: &[String]) -> i32 {
     config.video.width = width;
     config.video.height = height;
     config.video.fps = fps;
+    // --kbps N: otro bitrate (para comparar con OBS en las mismas condiciones).
+    let kbps = args.iter().position(|a| a == "--kbps").and_then(|i| args.get(i + 1)?.parse().ok()).unwrap_or(kbps);
     config.output.video_bitrate_kbps = kbps;
     config.output.record_dir = std::env::temp_dir().join("onda-selftest").to_string_lossy().to_string();
     config.audio.mic_enabled = false;
@@ -111,7 +113,10 @@ pub fn run(args: &[String]) -> i32 {
             .unwrap_or_else(devices::main_display_id);
         let display = SourceKind::Display { display_id, show_cursor: true, uuid: None };
         let mut src = Source::new("Pantalla", display, canvas);
-        (src.x, src.y, src.w, src.h) = (320.0, 180.0, 640.0, 360.0);
+        // --display-full: la pantalla ocupa todo el lienzo (como en OBS).
+        if !args.iter().any(|a| a == "--display-full") {
+            (src.x, src.y, src.w, src.h) = (320.0, 180.0, 640.0, 360.0);
+        }
         scene.sources.push(src);
         config.audio.system_enabled = true;
     }
@@ -247,12 +252,18 @@ pub fn run(args: &[String]) -> i32 {
     if chat_ms.is_some() && let Some(path) = value_of("--snapshot") {
         save_png(engine.preview_frame(preview_canvas), &path.replace(".png", "-antes.png"));
     }
-    let path = match engine.start_record(&config) {
-        Ok(path) => path,
-        Err(e) => {
-            eprintln!("FALLO start_record: {e:#}");
-            return 1;
+    // --no-record: sólo emitir (para medir lo mismo que OBS emitiendo).
+    let record = !args.iter().any(|a| a == "--no-record");
+    let path = if record {
+        match engine.start_record(&config) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                eprintln!("FALLO start_record: {e:#}");
+                return 1;
+            }
         }
+    } else {
+        None
     };
     // --late-vertical: el destino vertical se suma a un tercio de la prueba y se
     // quita a dos tercios, con la emisión en marcha (como el interruptor de la app).
@@ -359,6 +370,7 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("FALLO grabación: {err}");
         return 1;
     }
+    let Some(path) = path else { return 0 };
     println!("ARCHIVO {}", path.display());
     let probe = match platform::mf::probe_mp4(&path) {
         Ok(probe) => probe,

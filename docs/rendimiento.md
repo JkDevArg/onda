@@ -1,0 +1,90 @@
+# Rendimiento en Windows: primera medición
+
+Fecha: 2026-12-10. Equipo: Intel Core i7-12700K (20 hilos lógicos), AMD Radeon RX 6600 XT,
+Windows 11 Pro, pantalla principal de 1920×1080.
+
+## Escenario
+
+Las mismas condiciones en los dos programas:
+
+- **Lienzo:** 1920×1080 a 30 fps, con la pantalla principal a lienzo completo.
+- **Vídeo:** H.264 por hardware de la GPU (AMD) en CBR a 6000 kbps.
+- **Audio:** AAC a 160 kbps con el micrófono predeterminado y lo que suena en el equipo.
+- **Destino:** una sola emisión RTMP al MediaMTX local (`rtmp://127.0.0.1:1935/live/prueba`), sin grabar.
+- **Muestreo:** cada segundo durante 60 s, después de 8–12 s de arranque, con
+  `medir.ps1` (ver abajo).
+
+| Programa | Cómo se lanzó |
+| --- | --- |
+| Onda (`windows-port` @ `8b13a34` + flags de medición del selftest) | `onda --selftest --1080p30 --kbps 6000 --display --display-full --mic --no-record --secs 75 rtmp://127.0.0.1:1935/live/prueba` |
+| OBS Studio 32.2.2 | perfil y colección de escenas propios de la medición: captura de pantalla (WGC), audio de escritorio y micrófono predeterminados, salida Simple con `AMD HW H.264`, preajuste `balanced`, emitiendo con `--startstreaming --minimize-to-tray` |
+
+Onda corre sin interfaz (el motor completo con su vista previa por lectura a CPU de 1280×720,
+la de la Task 7); OBS corre minimizado en la bandeja. Ninguno de los dos dibuja su ventana.
+
+## Resultados (60 s)
+
+| Métrica | Onda | OBS 32.2.2 |
+| --- | ---: | ---: |
+| CPU, % de un núcleo (media / máx.) | 6,6 / 12,4 | 6,6 / 12,3 |
+| CPU, % del equipo (media) | 0,33 | 0,33 |
+| Memoria privada (MB, media / máx.) | 102 / 109 | 378 / 378 |
+| Hilos | 44 | 146 |
+| GPU «3D» del proceso (%, media) | 0,1 | 1,9 |
+| GPU «video codec» (%, media) | 7,4 | 28,2 |
+| Frames retrasados / perdidos | 0 / 0 (2271 codificados en 75 s) | no medido (ver notas) |
+| Bitrate medido (kbps) | ~6150 | — |
+
+## Notas
+
+- **CPU:** es igual en los dos, dentro del ruido; los dos componen y codifican en la GPU.
+- **Memoria:** Onda usa unas 3,7 veces menos memoria privada.
+- **Hilos:** Onda usa la tercera parte de hilos que OBS.
+- **Codificador:** OBS ocupa casi 4 veces más el motor de codificación de vídeo de la GPU.
+  Su preajuste AMF `balanced` usa 2 B-frames, y Onda codifica sin B-frames (baja latencia).
+  Con el mismo bitrate eso no es una diferencia de eficiencia del programa, sino de los
+  ajustes del codificador. Queda margen para subir la calidad del de Onda si hiciera falta.
+- **GPU «3D»:** la copia de la captura de pantalla la hace DWM, no el proceso, así que no
+  aparece en estas cifras de ninguno de los dos.
+- **Frames perdidos de OBS:** no se registraron. OBS escribe sus contadores de frames
+  perdidos al parar la emisión, y como estaba en la bandeja no respondió al cierre
+  ordenado. Se detuvo a la fuerza tras el muestreo. MediaMTX confirmó que recibía su
+  emisión (H.264 + AAC).
+- **Configuración de OBS:** el perfil y la colección de la medición se crearon aparte y
+  se borraron al terminar. La configuración del usuario (`user.ini`, `global.ini`,
+  `basic/`) quedó idéntica a la de antes, comprobado con `diff`.
+
+## Prueba larga (1 h)
+
+El mismo escenario de Onda durante 3660 s (`--secs 3660`), emitiendo sin parar al MediaMTX
+local. La memoria, la CPU y los hilos se muestrearon cada 30 s, y el selftest escribió sus
+contadores cada segundo.
+
+| Métrica | Resultado | Criterio |
+| --- | ---: | --- |
+| Frames codificados | 110 390 a 30,0 fps | — |
+| Frames retrasados | 6 (0,005 %), todos en el segundo 1200 | 0 — **no se cumple** |
+| Memoria del proceso, media de los minutos 4–6 → 59–61 | 102 → 107 MB (+5 MB) | crecimiento ≤ 50 MB — se cumple |
+| Memoria, mín. / máx. en la hora | 101 / 114 MB | — |
+| CPU, % de un núcleo (media / máx.) | 6,4 / 21,7 | — |
+| Hilos | 40–44 | — |
+| Destino | `Live` toda la hora, sin reconexiones; MediaMTX vio una sola publicación de 19:52:02 a 20:53:34 | — |
+
+**Los 6 frames retrasados.** Ocurrieron en un único tropiezo de unos 200 ms en el segundo
+1200: ese segundo salieron 24,3 fps y el hilo del compositor se despertó tarde y saltó 6
+ticks. La CPU de Onda bajó en ese segundo (3,1 %), así que el hilo estuvo esperando, no
+trabajando. Se buscaron eventos en los registros System y Application de Windows en
+±30 s y no había ninguno. No se repitió en los 41 minutos siguientes y la emisión no se
+cortó. La causa no está identificada. Las hipótesis son una espera del driver de la GPU,
+de la captura de pantalla o del planificador de Windows. Para cerrarlo hace falta
+registrar qué esperaba el compositor cuando un tick llega más de 100 ms tarde.
+
+## Cómo repetirlo
+
+1. Arrancar MediaMTX: `cd tools/mediamtx; ./mediamtx.exe onda.yml` (ver `docs/pruebas-locales.md`).
+2. Lanzar el programa y, a los 8–12 s, muestrear su proceso durante 60 s:
+   - **CPU:** `TotalProcessorTime` del proceso entre muestras.
+   - **Memoria e hilos:** `PrivateMemorySize64` y `Threads.Count`.
+   - **GPU:** `Get-Counter '\GPU Engine(pid_<PID>_*)\Utilization Percentage'`, sumando las
+     instancias por tipo de motor. En la RX 6600 XT el codificador aparece como
+     `engtype_video codec 0`, no como `videoencode`.
