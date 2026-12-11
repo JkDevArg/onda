@@ -14,7 +14,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Window
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-const BATTERY_SETTINGS: &str = "x-apple.systempreferences:com.apple.Battery-Settings.extension";
+const BATTERY_SETTINGS: &str = "ms-settings:batterysaver";
 
 fn color(level: Level, _cx: &App) -> Hsla {
     match level {
@@ -129,8 +129,8 @@ fn panel_body(main: &Entity<MainView>, cx: &App) -> Div {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(tr(
-                    "Captura, composición, preview y codificación comparten buffers de GPU (IOSurface): el vídeo no pasa por la CPU mientras todo esté en verde.",
-                    "Capture, compositing, preview and encoding share GPU buffers (IOSurface): video never goes through the CPU while everything is green.",
+                    "Captura, composición, preview y codificación comparten texturas de GPU (Direct3D 11): el vídeo no pasa por la CPU mientras todo esté en verde.",
+                    "Capture, compositing, preview and encoding share GPU textures (Direct3D 11): video never goes through the CPU while everything is green.",
                 )),
         )
 }
@@ -181,8 +181,8 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
     let thermal = match s.gpu.thermal {
         Thermal::Nominal => ("Normal", Level::Ok),
         Thermal::Fair => (tr("Algo elevada", "Slightly elevated"), Level::Ok),
-        Thermal::Serious => (tr("Alta: macOS reduce el rendimiento", "High: macOS reduces performance"), Level::Warn),
-        Thermal::Critical => (tr("Crítica: macOS reduce mucho el rendimiento", "Critical: macOS greatly reduces performance"), Level::Bad),
+        Thermal::Serious => (tr("Alta: el sistema reduce el rendimiento", "High: the system reduces performance"), Level::Warn),
+        Thermal::Critical => (tr("Crítica: el sistema reduce mucho el rendimiento", "Critical: the system greatly reduces performance"), Level::Bad),
     };
     v_flex()
         .text_sm()

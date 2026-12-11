@@ -160,6 +160,9 @@ struct Shared {
     rejected: AtomicU32,
     rebuilding: AtomicBool,
     last_rebuild: Mutex<Option<Instant>>,
+    /// Cuándo se perdió por última vez un codificador por hardware: si el
+    /// recreado se pierde antes de `SOFTWARE_AFTER`, se pasa al de software.
+    last_hardware_loss: Mutex<Option<Instant>>,
     rebuilds: AtomicU64,
     /// 1 software, 2 hardware (ver `hardware_code`).
     hardware: AtomicU8,
@@ -180,6 +183,9 @@ pub struct VideoEncoder {
 
 /// Entre dos intentos de recrear el codificador.
 const REBUILD_COOLDOWN: Duration = Duration::from_secs(2);
+/// Dos pérdidas del codificador por hardware en este tiempo: el driver no es de
+/// fiar y se sigue con el de software (el panel de GPU lo marca).
+const SOFTWARE_AFTER: Duration = Duration::from_secs(60);
 
 fn hardware_code(encoder: &H264Encoder) -> u8 {
     if encoder.is_hardware() { 2 } else { 1 }
@@ -213,7 +219,11 @@ fn h264_config(cfg: &VideoEncoderConfig, kbps: u32) -> H264Config {
 }
 
 fn open_encoder(cfg: &VideoEncoderConfig, kbps: u32) -> Result<H264Encoder> {
-    let software = cfg.kind == EncoderKind::H264Software;
+    open_encoder_with(cfg, kbps, false)
+}
+
+fn open_encoder_with(cfg: &VideoEncoderConfig, kbps: u32, software: bool) -> Result<H264Encoder> {
+    let software = software || cfg.kind == EncoderKind::H264Software;
     let force = std::env::var("ONDA_FORCE_SW_ENCODER").is_ok_and(|v| v == "1");
     H264Encoder::open(&h264_config(cfg, kbps), software || force)
 }
@@ -257,6 +267,7 @@ impl VideoEncoder {
             rejected: AtomicU32::new(0),
             rebuilding: AtomicBool::new(false),
             last_rebuild: Mutex::new(None),
+            last_hardware_loss: Mutex::new(None),
             rebuilds: AtomicU64::new(0),
             last_submit_ns: AtomicU64::new(0),
             stall_from_ns: AtomicU64::new(super::sys::now_ns()),
@@ -343,7 +354,9 @@ impl VideoEncoder {
         let encoder = shared.live.lock().clone();
         let result = encoder.encode(frame, pts_ms as i64 * 10_000, keyframe);
         let ok = result.is_ok();
-        let stalled = ok && self.output_stalled();
+        // También si falló: un MFT colgado rechaza los envíos (sin hueco) y
+        // lleva tiempo sin devolver nada.
+        let stalled = self.output_stalled();
         let rejected = if ok {
             shared.rejected.store(0, Ordering::Relaxed);
             0
@@ -403,10 +416,21 @@ impl VideoEncoder {
             *last = Some(now);
         }
         let (w, h) = (self.cfg.width, self.cfg.height);
-        log::warn!("Codificador {} {w}×{h} sin respuesta ({reason}): se recrea", self.cfg.kind.label());
+        let software = self.hardware() == Some(true) && {
+            let mut last = shared.last_hardware_loss.lock();
+            let now = Instant::now();
+            let again = last.is_some_and(|t| now.saturating_duration_since(t) < SOFTWARE_AFTER);
+            *last = Some(now);
+            again
+        };
+        if software {
+            log::warn!("Codificador {} {w}×{h} perdido otra vez ({reason}): se sigue por software", self.cfg.kind.label());
+        } else {
+            log::warn!("Codificador {} {w}×{h} sin respuesta ({reason}): se recrea", self.cfg.kind.label());
+        }
         let (shared, cfg, kbps) = (self.shared.clone(), self.cfg.clone(), self.bitrate_kbps());
         let rebuild = move || {
-            match open_encoder(&cfg, kbps) {
+            match open_encoder_with(&cfg, kbps, software) {
                 Ok(encoder) => {
                     shared.hardware.store(hardware_code(&encoder), Ordering::Relaxed);
                     let old = std::mem::replace(&mut *shared.live.lock(), Arc::new(encoder));
@@ -442,6 +466,12 @@ impl VideoEncoder {
     #[cfg(test)]
     fn rebuilds(&self) -> u64 {
         self.shared.rebuilds.load(Ordering::Relaxed)
+    }
+
+    /// Deja el MFT actual sin contestar (como un driver colgado).
+    #[cfg(test)]
+    fn hang_session(&self) {
+        self.shared.live.lock().clone().hang_for_tests();
     }
 
     /// Simula que el sistema pierde el codificador (tras entregar lo que tenía).
@@ -619,6 +649,51 @@ fn a_lost_session_is_recreated_and_resumes_with_a_keyframe() {
     let resumed = frames.iter().position(|p| p.ts_ms >= 6 * 33).unwrap();
     assert!(frames[resumed].keyframe, "{times:?}");
     assert_eq!(frames.len(), 11);
+}
+
+/// Un MFT de hardware que acepta frames y deja de contestar (driver colgado):
+/// el compositor no se bloquea, el codificador se recrea en segundos y, si el
+/// recreado también se cuelga enseguida, pasa al de software.
+#[cfg(test)]
+#[test]
+fn a_hung_hardware_session_recovers_and_then_falls_back_to_software() {
+    let cfg = test_config(320, 180, 30, 800, 2, EncoderKind::H264Hardware);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let encoder = VideoEncoder::new(&cfg, Box::new(move |pkt| tx.send(pkt).unwrap())).unwrap();
+    assert_eq!(encoder.hardware(), Some(true), "esta prueba necesita el codificador por hardware");
+    let pool = nv12_pool(320, 180);
+    let mut pts = 0u64;
+    // Envía frames a 30 fps hasta que `done` o se acabe el plazo; devuelve la
+    // llamada más larga a `encode`.
+    let mut run = |done: &dyn Fn(&VideoEncoder) -> bool, secs: u64| {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        let mut longest = Duration::ZERO;
+        while !done(&encoder) {
+            assert!(Instant::now() < deadline, "sin recuperarse en {secs} s");
+            let start = Instant::now();
+            encoder.encode(&pool.next().unwrap(), pts, 33);
+            longest = longest.max(start.elapsed());
+            pts += 33;
+            std::thread::sleep(Duration::from_millis(33).saturating_sub(start.elapsed()));
+        }
+        longest
+    };
+    run(&|e| e.frames_encoded() >= 5, 5);
+    encoder.hang_session();
+    let longest = run(&|e| e.rebuilds() >= 1, 8);
+    assert!(longest < Duration::from_millis(400), "encode bloqueó {longest:?}");
+    assert_eq!(encoder.hardware(), Some(true), "el primer cuelgue se recrea por hardware");
+    let resumed = encoder.frames_encoded();
+    run(&|e| e.frames_encoded() >= resumed + 5, 5);
+    // Se vuelve a colgar al poco: el driver no es de fiar, se pasa a software.
+    encoder.hang_session();
+    let longest = run(&|e| e.rebuilds() >= 2, 8);
+    assert!(longest < Duration::from_millis(400), "encode bloqueó {longest:?}");
+    assert_eq!(encoder.hardware(), Some(false));
+    let resumed = encoder.frames_encoded();
+    run(&|e| e.frames_encoded() >= resumed + 5, 5);
+    drop(encoder);
+    assert!(rx.into_iter().any(|p| !p.header));
 }
 
 #[cfg(test)]

@@ -730,8 +730,8 @@ impl SettingsView {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(tr(
-                        "Las claves se guardan sólo en este Mac (archivo con permisos 600).",
-                        "Keys are stored only on this Mac (file with 600 permissions).",
+                        "Las claves se guardan sólo en este equipo, en tu perfil de Windows (%APPDATA%\\Onda); otros usuarios sin permisos de administrador no pueden leerlas.",
+                        "Keys are stored only on this PC, in your Windows profile (%APPDATA%\\Onda); other users without administrator rights cannot read them.",
                     )),
             )
     }
@@ -1012,8 +1012,8 @@ impl SettingsView {
             .child(field(
                 tr("Audio del sistema", "System audio"),
                 Some(tr(
-                    "Captura lo que suena en el Mac (requiere el permiso de grabación de pantalla). El audio de Onda se excluye.",
-                    "Captures what plays on the Mac (needs the screen recording permission). Onda's own audio is left out.",
+                    "Captura lo que suena en el equipo. El audio de Onda se excluye.",
+                    "Captures what plays on this PC. Onda's own audio is left out.",
                 )),
                 Switch::new("system-enabled").checked(audio.system_enabled).on_change(on(main, |m, on: &bool, _, cx| {
                     m.config.audio.system_enabled = *on;
@@ -1054,7 +1054,7 @@ impl SettingsView {
                 .detach();
             },
         ));
-        let reveal = Button::new("reveal-dir").ghost().small().icon(IconName::FolderOpen).tooltip(tr("Abrir en Finder", "Open in Finder")).on_click(
+        let reveal = Button::new("reveal-dir").ghost().small().icon(IconName::FolderOpen).tooltip(tr("Abrir en el Explorador", "Open in File Explorer")).on_click(
             on(&main, |m, _: &ClickEvent, _, cx| cx.open_with_system(std::path::Path::new(&m.config.output.record_dir))),
         );
         let app: &App = cx;
@@ -1196,18 +1196,31 @@ impl SettingsView {
                             .child(div().w(px(210.)).flex_none().text_sm().child(tr("Idioma", "Language")))
                             .child(choice("language", main, languages, language, false, |m, l, cx| m.set_language(l, cx))),
                     )
-                    .child(field(
-                        tr("Ocultar las notificaciones", "Hide notifications"),
-                        Some(tr(
-                            "Los avisos de macOS no salen en el directo ni en las grabaciones al capturar la pantalla. Tú los sigues viendo.",
-                            "macOS notifications stay out of your stream and recordings when you capture the screen. You still see them.",
-                        )),
-                        Switch::new("hide-notifications").checked(hide_notifications).on_change(on(
-                            main,
-                            |m, on: &bool, _, cx| m.set_hide_notifications(*on, cx),
-                        )),
-                        cx,
-                    ))
+                    // En Windows la captura de una pantalla no puede dejar fuera los avisos
+                    // del sistema: en vez de un interruptor que no hace nada, qué hacer.
+                    .when(!::platform::capture::HIDES_NOTIFICATIONS, |el| {
+                        el.child(div().py_1p5().debug_selector(|| "notifications-windows".into()).child(notice(
+                            tr(
+                                "Al capturar la pantalla, las notificaciones de Windows salen en el directo y en las grabaciones. Antes de emitir, activa «No molestar» en Configuración → Sistema → Notificaciones.",
+                                "When you capture the screen, Windows notifications show up in your stream and recordings. Before going live, turn on Do not disturb in Settings → System → Notifications.",
+                            ),
+                            cx,
+                        )))
+                    })
+                    .when(::platform::capture::HIDES_NOTIFICATIONS, |el| {
+                        el.child(field(
+                            tr("Ocultar las notificaciones", "Hide notifications"),
+                            Some(tr(
+                                "Las notificaciones no salen en el directo ni en las grabaciones al capturar la pantalla. Tú las sigues viendo.",
+                                "Notifications stay out of your stream and recordings when you capture the screen. You still see them.",
+                            )),
+                            Switch::new("hide-notifications").checked(hide_notifications).on_change(on(
+                                main,
+                                |m, on: &bool, _, cx| m.set_hide_notifications(*on, cx),
+                            )),
+                            cx,
+                        ))
+                    })
                     // En Windows no hay menú de la app: «Acerca de» (versión, licencia y
                     // la atribución que exige NOTICE.md) se abre desde aquí.
                     .child(
@@ -1230,7 +1243,17 @@ impl SettingsView {
                     ),
             )
             .child(div().pb_1().text_sm().font_semibold().child(tr("Botones del ratón", "Mouse buttons")))
-            .child(
+            // Sin gancho global del ratón en Windows (fuera del alcance del port).
+            .when(!::platform::input::SUPPORTED, |el| {
+                el.child(div().debug_selector(|| "mouse-windows".into()).child(notice(
+                    tr(
+                        "En Windows todavía no se pueden asignar los botones extra del ratón.",
+                        "Extra mouse buttons can't be assigned on Windows yet.",
+                    ),
+                    cx,
+                )))
+            })
+            .when(::platform::input::SUPPORTED, |el| el.child(
                 div().pb_2().text_xs().text_color(theme.muted_foreground).child(tr(
                     "Los botones extra del ratón (la rueda y los laterales; nunca el izquierdo ni el derecho) funcionan aunque estés en otra app, y allí dejan de hacer lo que hacían: por ejemplo, atrás y adelante en el navegador.",
                     "Extra mouse buttons (the wheel and side buttons; never left or right) work even while you're in another app, and stop doing what they did there: back and forward in the browser, for example.",
@@ -1239,8 +1262,8 @@ impl SettingsView {
             .when(missing_permission, |el| {
                 el.child(notice(
                     tr(
-                        "Falta el permiso de Accesibilidad: actívalo para Onda en Ajustes del Sistema → Privacidad y seguridad → Accesibilidad.",
-                        "Accessibility permission missing: turn it on for Onda in System Settings → Privacy & Security → Accessibility.",
+                        "Falta el permiso para leer el ratón y el teclado: actívalo para Onda en la configuración de privacidad del sistema.",
+                        "Permission to read the mouse and keyboard is missing: turn it on for Onda in the system privacy settings.",
                     ),
                     cx,
                 ))
@@ -1280,7 +1303,7 @@ impl SettingsView {
                             .on_click(on(main, |m, _: &ClickEvent, _, cx| m.learn_mouse_button(true, cx))),
                     )
                 }
-            }))
+            })))
     }
 }
 

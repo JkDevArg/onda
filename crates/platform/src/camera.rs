@@ -292,6 +292,34 @@ pub struct CameraStream {
     stop: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Se cierra cuando termina el hilo de lectura.
+    done: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    /// La fuente del lector: apagarla desbloquea un `ReadSample` que espera.
+    source: Option<Source>,
+}
+
+/// Fuente de Media Foundation del lector, para apagarla desde otro hilo.
+struct Source(IMFMediaSource);
+
+// SAFETY: las fuentes de Media Foundation son de libre uso entre hilos (MTA);
+// sólo se llama a `Shutdown`, que está pensado para cancelar desde fuera.
+unsafe impl Send for Source {}
+unsafe impl Sync for Source {}
+
+/// Lo que espera `stop` al hilo de lectura antes de dejarlo terminar solo.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// La fuente de medios que hay detrás de `reader`.
+fn media_source(reader: &IMFSourceReader) -> Option<Source> {
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: pide la interfaz IMFMediaSource del lector; si la da, `raw` es
+    // un puntero COM con una referencia que pasa a ser nuestra.
+    unsafe {
+        reader
+            .GetServiceForStream(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &GUID::zeroed(), &IMFMediaSource::IID, &mut raw)
+            .ok()?;
+        (!raw.is_null()).then(|| Source(IMFMediaSource::from_raw(raw)))
+    }
 }
 
 impl CameraStream {
@@ -311,8 +339,10 @@ impl CameraStream {
         let stop = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
         let (opened_tx, opened_rx) = std::sync::mpsc::sync_channel(1);
+        let (done_tx, done) = std::sync::mpsc::channel::<()>();
         let (stop2, failed2) = (stop.clone(), failed.clone());
         let thread = std::thread::Builder::new().name("onda-camera".into()).spawn(move || {
+            let _done = done_tx;
             crate::process::set_thread_qos(crate::process::ThreadQos::UserInitiated);
             let opened = (|| {
                 let manager = device_manager()?;
@@ -328,14 +358,14 @@ impl CameraStream {
                     return;
                 }
             };
-            let _ = opened_tx.send(Ok(()));
+            let _ = opened_tx.send(Ok(media_source(&reader)));
             if let Err(e) = read_loop(&reader, pool, &stop2, &on_frame) {
                 log::warn!("La cámara se detuvo: {e:#}");
             }
             failed2.store(true, Ordering::Relaxed);
         })?;
         match opened_rx.recv() {
-            Ok(Ok(())) => Ok(CameraStream { stop, failed, thread: Some(thread) }),
+            Ok(Ok(source)) => Ok(CameraStream { stop, failed, thread: Some(thread), done: std::sync::Mutex::new(done), source }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
@@ -344,10 +374,24 @@ impl CameraStream {
         }
     }
 
+    /// Para la lectura. Apaga la fuente (un `ReadSample` bloqueado vuelve con
+    /// error) y espera al hilo como mucho `STOP_WAIT`: si sigue atascado, se le
+    /// deja terminar solo para que reabrir la cámara no espere para siempre.
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        let Some(thread) = self.thread.take() else { return };
+        if let Some(source) = self.source.take() {
+            // SAFETY: ver `Source`; apagar una fuente ya apagada sólo devuelve error.
+            let _ = unsafe { source.0.Shutdown() };
+        }
+        let done = self.done.lock().unwrap_or_else(|e| e.into_inner()).recv_timeout(STOP_WAIT);
+        match done {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                log::warn!("El hilo de la cámara no responde: se deja terminar solo");
+            }
+            _ => {
+                let _ = thread.join();
+            }
         }
     }
 
@@ -521,6 +565,44 @@ mod tests {
         let frames = read_file(&path, false);
         let _ = std::fs::remove_file(&path);
         assert_gray(&frames);
+    }
+
+    /// Si el hilo de lectura se atasca (una cámara que deja de entregar sin
+    /// error deja `ReadSample` bloqueado), `stop` vuelve igual: si no, la
+    /// reapertura de la captura esperaría para siempre.
+    #[test]
+    fn stop_returns_even_if_the_reading_thread_is_stuck() {
+        let path = gray_mp4("stuck");
+        let (stuck_tx, stuck_rx) = std::sync::mpsc::channel::<()>();
+        let release = Arc::new(Mutex::new(Some(stuck_rx)));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let entered_tx = Mutex::new(entered_tx);
+        let sink_release = release.clone();
+        let sink: FrameSink = Arc::new(move |_, _| {
+            let _ = entered_tx.lock().unwrap().send(());
+            // Se queda aquí hasta que la prueba lo suelte.
+            if let Some(rx) = sink_release.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+        });
+        let file = path.clone();
+        let stream =
+            CameraStream::start_with((320, 240, 30), sink, move |manager| file_reader(&file, Some(manager))).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("llega el primer frame");
+        assert!(stream.source.is_some(), "el lector da su fuente (para apagarla al parar)");
+        let (stopped_tx, stopped_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut stream = stream;
+            stream.stop();
+            let _ = stopped_tx.send(start.elapsed());
+        });
+        let waited = stopped_rx.recv_timeout(Duration::from_secs(5));
+        drop(stuck_tx);
+        let waited = waited.expect("stop() no volvió con el hilo atascado");
+        assert!(waited < Duration::from_secs(3), "stop tardó {waited:?}");
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

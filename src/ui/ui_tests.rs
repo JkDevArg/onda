@@ -893,6 +893,26 @@ fn about_opens_from_general_settings(cx: &mut TestAppContext) {
     main.update(&mut cx, |m, _| m.engine.shutdown());
 }
 
+/// En Windows ni la captura puede excluir los avisos del sistema ni hay gancho
+/// de botones del ratón: Ajustes → General no ofrece esos controles (prometían
+/// algo que no pasa) y dice qué hacer en su lugar.
+#[cfg_attr(not(debug_assertions), ignore = "los selectores de depuración sólo existen en debug")]
+#[gpui_kit::test]
+fn general_settings_do_not_offer_what_windows_cannot_do(cx: &mut TestAppContext) {
+    let (handle, main) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        main.update(cx, |m, cx| settings::open_tab(m, 5, window, cx));
+        frame(window, cx);
+    })
+    .unwrap();
+    let mut cx = gpui_kit::VisualTestContext::from_window(handle, cx);
+    assert!(cx.debug_bounds("hide-notifications").is_none(), "sin interruptor de avisos");
+    assert!(cx.debug_bounds("notifications-windows").is_some(), "aviso de No molestar");
+    assert!(cx.debug_bounds("mouse-learn").is_none(), "sin asignar botones del ratón");
+    assert!(cx.debug_bounds("mouse-windows").is_some(), "aviso de botones no disponibles");
+    main.update(&mut cx, |m, _| m.engine.shutdown());
+}
+
 #[gpui_kit::test]
 fn chat_source_styles(cx: &mut TestAppContext) {
     use crate::config::{ChatBackground, ChatFeed};
@@ -925,4 +945,33 @@ fn chat_source_styles(cx: &mut TestAppContext) {
     }
     assert_eq!(feed(&cx).background, ChatBackground::Bubbles);
     main.update(&mut cx, |m, _| m.engine.shutdown());
+}
+
+/// Los textos que ve el usuario son de Windows: nada de «el Mac», macOS,
+/// Finder, VideoToolbox ni IOSurface (quedaban del original).
+#[test]
+fn visible_texts_do_not_talk_about_macos() {
+    let files = [
+        ("main_view.rs", include_str!("main_view.rs")),
+        ("settings.rs", include_str!("settings.rs")),
+        ("dialogs.rs", include_str!("dialogs.rs")),
+        ("gpu.rs", include_str!("gpu.rs")),
+        ("engine/gpu.rs", include_str!("../engine/gpu.rs")),
+    ];
+    let banned = ["macOS", " Mac", "Mac)", "Finder", "VideoToolbox", "IOSurface", "Ajustes del Sistema", "System Settings", "x-apple"];
+    let mut found = Vec::new();
+    for (name, text) in files {
+        for (n, line) in text.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with("//") || !code.contains('"') {
+                continue;
+            }
+            // Sólo lo que está entre comillas.
+            let quoted: String = code.split('"').skip(1).step_by(2).collect::<Vec<_>>().join(" ");
+            if let Some(word) = banned.iter().find(|w| quoted.contains(*w)) {
+                found.push(format!("{name}:{}: {word}", n + 1));
+            }
+        }
+    }
+    assert!(found.is_empty(), "textos de macOS:\n{}", found.join("\n"));
 }

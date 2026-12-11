@@ -3665,8 +3665,8 @@ impl Dock {
                     .text_color(theme.muted_foreground)
                     .truncate()
                     .child(tr(
-                        "Todo lo que suena en el Mac (excepto Onda)",
-                        "Everything playing on the Mac (except Onda)",
+                        "Todo lo que suena en el equipo (excepto Onda)",
+                        "Everything playing on this PC (except Onda)",
                     ))
                     .into_any_element(),
                 audio.system_enabled,

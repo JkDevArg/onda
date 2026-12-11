@@ -100,6 +100,8 @@ struct Shared {
     mft: Mutex<()>,
     state: Mutex<State>,
     ready: Condvar,
+    /// Pruebas: el hilo de eventos ignora al MFT (como un driver colgado).
+    hung: std::sync::atomic::AtomicBool,
 }
 
 /// Lo que devuelve una llamada a `ProcessOutput`.
@@ -136,8 +138,10 @@ unsafe impl Sync for H264Encoder {}
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// Frames que pueden estar dentro del MFT a la vez (o esperando a entrar).
 const MAX_IN_FLIGHT: usize = 16;
-/// Lo que espera `encode` a que haya hueco antes de dar el MFT por colgado.
-const FULL_WAIT: Duration = Duration::from_secs(1);
+/// Lo que espera `encode` a que haya hueco; después descarta ese frame. Corto:
+/// el que espera es el hilo de composición (el atasco lo detecta quien llama,
+/// por el tiempo sin salida).
+const FULL_WAIT: Duration = Duration::from_millis(250);
 
 /// Inicia Media Foundation (una vez por proceso) en el apartamento MTA.
 pub(crate) fn startup() -> anyhow::Result<()> {
@@ -429,6 +433,7 @@ impl H264Encoder {
                     dead: false,
                 }),
                 ready: Condvar::new(),
+                hung: std::sync::atomic::AtomicBool::new(false),
             });
             shared.read_sequence_header();
             Ok(shared)
@@ -581,6 +586,12 @@ impl H264Encoder {
         state.fed.saturating_sub(state.produced)
     }
 
+    /// Pruebas: deja de atender al MFT, que se queda sin pedir ni devolver frames.
+    #[cfg(feature = "test-hooks")]
+    pub fn hang_for_tests(&self) {
+        self.shared.hung.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// ¿Se ha detenido el MFT (apagado, dispositivo perdido)? Ya no codificará más.
     pub fn is_dead(&self) -> bool {
         self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).dead
@@ -656,6 +667,9 @@ fn event_loop(shared: &Shared, generator: &IMFMediaEventGenerator) {
         };
         // SAFETY: lectura del tipo de un evento válido.
         let Ok(kind) = (unsafe { event.GetType() }) else { continue };
+        if shared.hung.load(std::sync::atomic::Ordering::Relaxed) {
+            continue;
+        }
         let mft = shared.mft.lock().unwrap_or_else(|e| e.into_inner());
         #[allow(non_upper_case_globals)]
         let fetched = match MF_EVENT_TYPE(kind as i32) {

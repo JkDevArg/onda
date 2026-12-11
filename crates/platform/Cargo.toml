@@ -9,6 +9,10 @@ publish = false
 [lib]
 name = "platform"
 
+[features]
+# Ganchos para las pruebas de la app (p. ej. simular un codificador colgado).
+test-hooks = []
+
 [dependencies]
 anyhow = "1.0.104"
 log = "0.4.35"

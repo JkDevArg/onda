@@ -59,6 +59,8 @@ strip = true
 [dev-dependencies]
 # test-support directo sobre GPUI (la feature equivalente de gpui-kit arrastra un backend incompatible).
 gpui-pre = { version = "=0.3.12", features = ["test-support"] }
+# Ganchos de prueba de la plataforma (codificador colgado).
+platform = { package = "onda-platform", path = "crates/platform", features = ["test-hooks"] }
 # render_to_image de la ventana de Windows (prueba de la vista previa compartida).
 gpui-pre-windows = { version = "=0.3.12", features = ["test-support"] }
 

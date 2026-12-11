@@ -164,13 +164,13 @@ pub fn diagnose(
                 e.canvas.label().to_lowercase()
             ),
             why: trf!(
-                "Se pidió {} pero VideoToolbox informa de que no usa el codificador del chip: la CPU hace el trabajo.",
-                "{} was requested but VideoToolbox reports it is not using the chip's encoder: the CPU is doing the work.",
+                "Se pidió {} pero Media Foundation informa de que no usa el codificador de la GPU: la CPU hace el trabajo.",
+                "{} was requested but Media Foundation reports it is not using the GPU's encoder: the CPU is doing the work.",
                 e.kind.label()
             ),
             fix: tr(
-                "Detén y vuelve a iniciar la emisión. Si se repite, cierra otras apps que codifiquen vídeo (videollamadas, otra app de streaming o grabación): el chip admite pocas sesiones a la vez.",
-                "Stop and restart the stream. If it happens again, close other apps that encode video (video calls, another streaming or recording app): the chip only supports a few sessions at once.",
+                "Detén y vuelve a iniciar la emisión. Si se repite, cierra otras apps que codifiquen vídeo (videollamadas, otra app de streaming o grabación): la GPU admite pocas sesiones a la vez.",
+                "Stop and restart the stream. If it happens again, close other apps that encode video (video calls, another streaming or recording app): the GPU only supports a few sessions at once.",
             )
             .into(),
             action: None,
@@ -202,16 +202,16 @@ pub fn diagnose(
         let critical = gpu.thermal == Thermal::Critical;
         out.push(Finding {
             level: if critical { Level::Bad } else { Level::Warn },
-            title: tr("El Mac se está calentando", "The Mac is heating up").into(),
+            title: tr("El equipo se está calentando", "The PC is heating up").into(),
             why: if critical {
                 tr(
-                    "Estado térmico crítico: macOS baja la frecuencia de la GPU y la CPU para enfriarse y pueden perderse frames.",
-                    "Critical thermal state: macOS lowers the GPU and CPU clock speeds to cool down and frames may be dropped.",
+                    "Estado térmico crítico: el sistema baja la frecuencia de la GPU y la CPU para enfriarse y pueden perderse frames.",
+                    "Critical thermal state: the system lowers the GPU and CPU clock speeds to cool down and frames may be dropped.",
                 )
             } else {
                 tr(
-                    "Estado térmico alto: macOS baja la frecuencia de la GPU y la CPU para enfriarse y pueden perderse frames.",
-                    "High thermal state: macOS lowers the GPU and CPU clock speeds to cool down and frames may be dropped.",
+                    "Estado térmico alto: el sistema baja la frecuencia de la GPU y la CPU para enfriarse y pueden perderse frames.",
+                    "High thermal state: the system lowers the GPU and CPU clock speeds to cool down and frames may be dropped.",
                 )
             }
             .into(),
@@ -228,13 +228,13 @@ pub fn diagnose(
             level: Level::Warn,
             title: tr("Modo de bajo consumo activado", "Low Power Mode is on").into(),
             why: tr(
-                "macOS limita el rendimiento de la GPU y la CPU para ahorrar batería.",
-                "macOS limits GPU and CPU performance to save battery.",
+                "Windows limita el rendimiento de la GPU y la CPU para ahorrar batería.",
+                "Windows limits GPU and CPU performance to save battery.",
             )
             .into(),
             fix: tr(
-                "Desactívalo en Ajustes del Sistema → Batería (o conecta el cargador si sólo se activa con batería).",
-                "Turn it off in System Settings → Battery (or plug in the charger if it only turns on while on battery).",
+                "Desactívalo en Configuración → Sistema → Energía y batería (o conecta el cargador si sólo se activa con batería).",
+                "Turn it off in Settings → System → Power & battery (or plug in the charger if it only turns on while on battery).",
             )
             .into(),
             action: Some(Fix::OpenBatterySettings),

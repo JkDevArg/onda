@@ -2,6 +2,9 @@
 //! Botones extra del ratón en todo el sistema. No es meta del port (ver el
 //! diseño): el gancho existe para no tocar la UI, pero nunca dispara.
 
+/// ¿Hay gancho global de botones del ratón? En Windows, no (la UI lo dice).
+pub const SUPPORTED: bool = false;
+
 /// Primer botón "extra" (los de upstream empiezan en 2).
 pub const FIRST_EXTRA_BUTTON: i64 = 2;
 

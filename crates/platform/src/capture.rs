@@ -5,6 +5,10 @@
 //! cuanto se suelta: se copia GPU→GPU (sin pasar por la CPU) a una textura de
 //! un [`BufferPool`] propio y se entrega con el instante en que se capturó.
 
+/// ¿Puede la captura de una pantalla dejar fuera las notificaciones del sistema?
+/// En Windows, no: WGC captura lo que se ve (la UI recomienda «No molestar»).
+pub const HIDES_NOTIFICATIONS: bool = false;
+
 use crate::cv::{BufferPool, ColorMatrix, PixelBuffer, PixelFormat};
 use crate::d3d::gpu;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
