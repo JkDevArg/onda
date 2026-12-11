@@ -130,6 +130,7 @@ impl FrameSlot {
 
     /// Espera (como mucho `timeout`) a un frame posterior a la generación `after`.
     /// Devuelve el frame y su generación.
+    #[allow(dead_code)] // lo usa la segmentación (quitar fondo, fase 2)
     pub fn wait_newer(&self, after: u64, timeout: Duration) -> Option<(PixelBuffer, u64)> {
         let mut frame = self.frame.lock();
         if self.generation() == after {
@@ -151,6 +152,7 @@ pub struct MaskedSlot {
 }
 
 impl MaskedSlot {
+    #[allow(dead_code)] // lo usa la segmentación (quitar fondo, fase 2)
     pub fn publish(&self, frame: PixelBuffer, mask: PixelBuffer) {
         *self.pair.lock() = Some((frame, mask));
         self.generation.fetch_add(1, Ordering::Release);

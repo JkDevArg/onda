@@ -5,10 +5,6 @@
 //! Todo el código `unsafe` (FFI con las APIs del sistema) vive en
 //! `crates/platform`, tras APIs seguras.
 #![forbid(unsafe_code)]
-// TEMPORAL (Task 3): con la captura, el compositor y el codificador en stub, mucho
-// código portable queda sin usar. Se quita en la Task 11, cuando vuelven a usarse.
-#![allow(dead_code)]
-
 /// Nombre del producto (el fork no puede llamarse Midulive: ver NOTICE.md).
 pub const APP_NAME: &str = "Onda";
 

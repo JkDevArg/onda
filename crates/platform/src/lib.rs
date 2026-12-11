@@ -10,6 +10,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod aac;
+pub mod camera;
 pub mod capture;
 pub mod compose;
 pub mod mf;

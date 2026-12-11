@@ -1,8 +1,7 @@
 //! Captura nativa en Windows: Windows Graphics Capture (pantallas y ventanas),
 //! WASAPI (micrófonos y audio del sistema) y Media Foundation (cámaras).
 //!
-//! Pantallas y ventanas (Task 4) y el audio (Task 10) ya se capturan; las
-//! cámaras (Task 11) siguen en stub: avisan una vez y no entregan nada.
+//! Pantallas y ventanas (Task 4), audio (Task 10) y cámaras (Task 11).
 
 use super::audio::AudioInput;
 use super::capture::FrameSlot;
@@ -101,7 +100,7 @@ pub fn main_display_id() -> u32 {
 }
 
 pub fn list_cameras() -> Vec<DeviceInfo> {
-    Vec::new()
+    platform::camera::list_cameras().into_iter().map(|c| DeviceInfo { id: c.id, name: c.name }).collect()
 }
 
 pub fn list_microphones() -> Vec<DeviceInfo> {
@@ -324,31 +323,32 @@ pub(super) fn push_block(input: &AudioInput, block: &platform::wasapi::AudioBloc
     });
 }
 
-/// Tras un intento fallido de abrir el micrófono, cuándo se reintenta.
+/// Tras un intento fallido de abrir la cámara o el micrófono, cuándo se reintenta.
 const REOPEN_AFTER: Duration = Duration::from_secs(3);
-/// Sin paquetes durante este tiempo, la captura se da por colgada y se reabre
-/// (WASAPI entrega paquetes aunque haya silencio).
+/// Sin paquetes ni frames durante este tiempo, la captura se da por colgada y
+/// se reabre (WASAPI entrega paquetes aunque haya silencio y una cámara, frames
+/// aunque la imagen no cambie).
 const STALLED_AFTER: Duration = Duration::from_secs(3);
 
-/// Cómo quedó abierto el micrófono, para decidir si se reabre.
+/// Cómo quedó abierta la captura, para decidir si se reabre.
 #[derive(Clone, Copy, Debug)]
-enum MicOpened<'a> {
+enum Opened<'a> {
     /// No se pudo abrir; `retry_due`: ya pasó la espera entre intentos.
     Failed { retry_due: bool },
     /// Abierto en `device`; `broken`: falló o dejó de entregar audio.
     Running { device: &'a str, broken: bool },
 }
 
-/// Si hay que reabrir el micrófono. `target`: el dispositivo que tocaría abrir
-/// ahora (el elegido si está conectado; si no, el predeterminado); `chosen`:
-/// el usuario eligió uno. En directo (`follow_default` falso) no se cambia al
+/// Si hay que reabrir la captura. `target`: el dispositivo que tocaría abrir
+/// ahora (el elegido si está conectado; si no, el predeterminado del micro);
+/// `chosen`: el usuario eligió uno (una cámara siempre lo está). En directo (`follow_default` falso) no se cambia al
 /// nuevo predeterminado del sistema mientras el abierto funcione, pero sí se
 /// recupera el elegido cuando vuelve.
-fn mic_needs_restart(opened: MicOpened, target: Option<&str>, chosen: bool, follow_default: bool) -> bool {
+fn should_reopen(opened: Opened, target: Option<&str>, chosen: bool, follow_default: bool) -> bool {
     match opened {
-        MicOpened::Failed { retry_due } => retry_due && target.is_some(),
-        MicOpened::Running { broken: true, .. } => true,
-        MicOpened::Running { device, .. } => target.is_some_and(|t| t != device) && (chosen || follow_default),
+        Opened::Failed { retry_due } => retry_due && target.is_some(),
+        Opened::Running { broken: true, .. } => true,
+        Opened::Running { device, .. } => target.is_some_and(|t| t != device) && (chosen || follow_default),
     }
 }
 
@@ -361,24 +361,51 @@ fn mic_target(chosen: Option<&str>) -> Option<String> {
         .map(|d| d.id.clone())
 }
 
-struct MicStream {
-    stream: AudioStream,
-    /// Último paquete recibido.
+enum Running {
+    Mic(AudioStream),
+    Camera(platform::camera::CameraStream),
+}
+
+struct Open {
+    running: Running,
+    /// Último paquete o frame recibido.
     seen: Arc<parking_lot::Mutex<Instant>>,
 }
 
 pub struct AvCapture {
     video: bool,
     chosen: Option<String>,
-    mic: Option<MicStream>,
+    open: Option<Open>,
     opened_at: Instant,
 }
 
 impl AvCapture {
-    /// `active`: si alguien usa los frames. `canvas`: alto y fps del lienzo.
-    pub fn camera(device_id: &str, _slot: Arc<FrameSlot>, _canvas: (u32, u32), _active: Arc<AtomicBool>) -> Self {
-        super::not_yet_on_windows("cámara", device_id);
-        Self { video: true, chosen: Some(device_id.to_string()), mic: None, opened_at: Instant::now() }
+    /// `canvas`: alto y fps del lienzo; se pide el modo 16:9 de ese alto (o el
+    /// más cercano). `_active` (si alguien usa los frames) no se usa: la cámara
+    /// sigue entregando para que al volver la imagen esté al día.
+    pub fn camera(device_id: &str, slot: Arc<FrameSlot>, canvas: (u32, u32), _active: Arc<AtomicBool>) -> Self {
+        let (height, fps) = (canvas.0.max(2) & !1, canvas.1.max(1));
+        let want = ((height * 16 / 9) & !1, height, fps);
+        let seen = Arc::new(parking_lot::Mutex::new(Instant::now()));
+        let sink_seen = seen.clone();
+        let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
+        let sink: platform::capture::FrameSink = Arc::new(move |frame, captured: Instant| {
+            let now = Instant::now();
+            *sink_seen.lock() = now;
+            let age = now.saturating_duration_since(captured).as_secs_f64();
+            slot.schedule(capture_deadline(now, age, now.checked_sub(interval).unwrap_or(now)), frame);
+        });
+        let open = match platform::camera::CameraStream::start(device_id, want, sink) {
+            Ok(stream) => {
+                log::info!("Capturando la cámara {device_id}");
+                Some(Open { running: Running::Camera(stream), seen })
+            }
+            Err(e) => {
+                log::warn!("No se pudo abrir la cámara {device_id}: {e:#}");
+                None
+            }
+        };
+        Self { video: true, chosen: Some(device_id.to_string()), open, opened_at: Instant::now() }
     }
 
     /// Abre el micrófono elegido o, si no está conectado, el predeterminado.
@@ -391,34 +418,41 @@ impl AvCapture {
             *sink_seen.lock() = Instant::now();
             push_block(&input, block);
         });
-        let mic = match AudioStream::start(AudioTarget::Input(target.clone()), sink) {
+        let open = match AudioStream::start(AudioTarget::Input(target.clone()), sink) {
             Ok(stream) => {
                 log::info!("Capturando el micrófono {}", stream.device_id());
-                Some(MicStream { stream, seen })
+                Some(Open { running: Running::Mic(stream), seen })
             }
             Err(e) => {
                 log::warn!("No se pudo abrir el micrófono ({}): {e:#}", target.as_deref().unwrap_or("predeterminado"));
                 None
             }
         };
-        Self { video: false, chosen, mic, opened_at: Instant::now() }
+        Self { video: false, chosen, open, opened_at: Instant::now() }
     }
 
-    /// Hay que reabrir la captura (ver `mic_needs_restart`). La cámara (stub)
-    /// nunca se reabre.
+    /// Hay que reabrir la captura (ver `should_reopen`).
     pub fn needs_restart(&self, follow_default: bool) -> bool {
-        if self.video {
-            return false;
-        }
-        let opened = match &self.mic {
-            None => MicOpened::Failed { retry_due: self.opened_at.elapsed() >= REOPEN_AFTER },
-            Some(mic) => MicOpened::Running {
-                device: mic.stream.device_id(),
-                broken: mic.stream.failed() || mic.seen.lock().elapsed() >= STALLED_AFTER,
-            },
+        let chosen = self.chosen.as_deref();
+        let opened = match &self.open {
+            None => Opened::Failed { retry_due: self.opened_at.elapsed() >= REOPEN_AFTER },
+            Some(open) => {
+                let stalled = open.seen.lock().elapsed() >= STALLED_AFTER;
+                match &open.running {
+                    Running::Mic(stream) => Opened::Running { device: stream.device_id(), broken: stream.failed() || stalled },
+                    Running::Camera(stream) => {
+                        Opened::Running { device: chosen.unwrap_or_default(), broken: stream.failed() || stalled }
+                    }
+                }
+            }
         };
-        let target = mic_target(self.chosen.as_deref());
-        mic_needs_restart(opened, target.as_deref(), self.chosen.is_some(), follow_default)
+        // Una cámara abierta y sana no se compara con nada: no hace falta enumerar.
+        let target = match (self.video, opened) {
+            (true, Opened::Running { broken: false, .. }) => chosen.map(str::to_string),
+            (true, _) => chosen.filter(|id| platform::camera::connected(id)).map(str::to_string),
+            (false, _) => mic_target(chosen),
+        };
+        should_reopen(opened, target.as_deref(), self.chosen.is_some(), follow_default)
     }
 
     pub fn is_camera(&self) -> bool {
@@ -502,36 +536,36 @@ mod tests {
 
     #[test]
     fn a_working_mic_on_the_right_device_stays_open() {
-        let opened = MicOpened::Running { device: "a", broken: false };
-        assert!(!mic_needs_restart(opened, Some("a"), true, true));
-        assert!(!mic_needs_restart(opened, Some("a"), false, false));
+        let opened = Opened::Running { device: "a", broken: false };
+        assert!(!should_reopen(opened, Some("a"), true, true));
+        assert!(!should_reopen(opened, Some("a"), false, false));
     }
 
     #[test]
     fn a_broken_or_stalled_mic_is_reopened() {
-        let opened = MicOpened::Running { device: "a", broken: true };
-        assert!(mic_needs_restart(opened, Some("a"), false, false));
+        let opened = Opened::Running { device: "a", broken: true };
+        assert!(should_reopen(opened, Some("a"), false, false));
     }
 
     #[test]
     fn the_chosen_mic_is_taken_back_when_it_returns() {
         // Se abrió el predeterminado porque el elegido no estaba; vuelve a estar.
-        let opened = MicOpened::Running { device: "default", broken: false };
-        assert!(mic_needs_restart(opened, Some("chosen"), true, false), "incluso en directo");
+        let opened = Opened::Running { device: "default", broken: false };
+        assert!(should_reopen(opened, Some("chosen"), true, false), "incluso en directo");
     }
 
     #[test]
     fn a_new_system_default_is_followed_only_off_air() {
-        let opened = MicOpened::Running { device: "old", broken: false };
-        assert!(mic_needs_restart(opened, Some("new"), false, true));
-        assert!(!mic_needs_restart(opened, Some("new"), false, false), "en directo no se cambia");
+        let opened = Opened::Running { device: "old", broken: false };
+        assert!(should_reopen(opened, Some("new"), false, true));
+        assert!(!should_reopen(opened, Some("new"), false, false), "en directo no se cambia");
     }
 
     #[test]
     fn a_failed_open_is_retried_only_after_the_wait_and_with_a_device() {
-        assert!(!mic_needs_restart(MicOpened::Failed { retry_due: false }, Some("a"), false, true));
-        assert!(!mic_needs_restart(MicOpened::Failed { retry_due: true }, None, false, true), "sin micros no hay nada que abrir");
-        assert!(mic_needs_restart(MicOpened::Failed { retry_due: true }, Some("a"), false, true));
+        assert!(!should_reopen(Opened::Failed { retry_due: false }, Some("a"), false, true));
+        assert!(!should_reopen(Opened::Failed { retry_due: true }, None, false, true), "sin micros no hay nada que abrir");
+        assert!(should_reopen(Opened::Failed { retry_due: true }, Some("a"), false, true));
     }
 
     #[test]

@@ -810,6 +810,7 @@ impl Countdown {
     }
 
     /// Lo que se ve en pantalla en el instante `now`.
+    #[allow(dead_code)] // lo dibuja el texto con DirectWrite (fase 2)
     pub fn display_text(&self, now: u64) -> String {
         if self.is_finished(now) && !self.style.end_text.trim().is_empty() {
             return self.style.end_text.clone();
@@ -886,6 +887,7 @@ impl Default for BrowserSource {
 
 impl BrowserSource {
     /// URL lista para cargar: añade `https://` si falta y acepta rutas locales.
+    #[allow(dead_code)] // lo usa la fuente de navegador (fase 2)
     pub fn resolved_url(&self) -> Option<String> {
         let url = self.url.trim();
         if url.is_empty() {
@@ -1042,6 +1044,7 @@ impl ChatPlatforms {
         }
     }
 
+    #[allow(dead_code)] // lo usa la tarjeta del chat con DirectWrite (fase 2)
     pub fn includes(self, platform: Platform) -> bool {
         match self {
             ChatPlatforms::Both => true,

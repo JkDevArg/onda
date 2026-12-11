@@ -426,6 +426,7 @@ impl AudioInput {
         }
     }
 
+    #[cfg(test)]
     pub fn push_planar(&self, left: &[f32], right: &[f32], at: Instant) {
         self.reset_resampler_if_needed();
         let frames = left.len().min(right.len());
@@ -436,16 +437,6 @@ impl AudioInput {
     #[cfg(test)]
     pub(super) fn buffered(&self) -> Vec<[f32; CHANNELS]> {
         self.buf.lock().samples.iter().copied().collect()
-    }
-
-    pub fn push_i16_interleaved(&self, samples: &[i16], channels: usize, at: Option<Instant>) {
-        self.reset_resampler_if_needed();
-        let s = |v: i16| v as f32 / 32768.0;
-        match channels {
-            0 => {}
-            1 => self.push_with(samples.len(), at, |i| [s(samples[i]); 2]),
-            n => self.push_with(samples.len() / n, at, |i| [s(samples[i * n]), s(samples[i * n + 1])]),
-        }
     }
 
     /// Suma un bloque al `mix`. Devuelve true si la entrada aportó muestras a la mezcla.

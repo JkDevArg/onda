@@ -22,6 +22,8 @@ pub enum Renderer {
 pub enum Thermal {
     #[default]
     Nominal,
+    // Windows no expone el estado térmico (macOS sí): aquí siempre es Nominal.
+    #[allow(dead_code)]
     Fair,
     Serious,
     Critical,
