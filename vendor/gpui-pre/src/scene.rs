@@ -771,6 +771,23 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    // Onda: textura Direct3D 11 compartida (ver ONDA.md).
+    #[cfg(target_os = "windows")]
+    pub shared_texture: SharedTexture,
+}
+
+/// Onda: una textura BGRA Direct3D 11 de otro dispositivo, compartida con un
+/// handle «legacy» (`IDXGIResource::GetSharedHandle`) y protegida con un
+/// `IDXGIKeyedMutex` que los dos lados toman con la clave 0.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SharedTexture {
+    /// El handle compartido.
+    pub handle: isize,
+    /// Ancho en píxeles.
+    pub width: u32,
+    /// Alto en píxeles.
+    pub height: u32,
 }
 
 impl From<PaintSurface> for Primitive {

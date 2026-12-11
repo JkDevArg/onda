@@ -2147,6 +2147,9 @@ struct PreviewView {
     /// Imagen de GPUI del último preview de cada lienzo y su generación
     /// (`CpuImage::generation`): sólo se recrea cuando llega un frame nuevo.
     images: [Option<(u64, std::sync::Arc<gpui_kit::RenderImage>)>; 2],
+    /// Repintados con textura compartida sin respuesta del renderer (ver
+    /// `keeps_shared_preview`).
+    unanswered_surfaces: u32,
     #[cfg(test)]
     renders: usize,
     _subs: [Subscription; 2],
@@ -2245,6 +2248,11 @@ impl PreviewView {
     ) -> Self {
         let signal = main.read(cx).preview_signal.clone();
         let _subs = [cx.observe(&main, |_, _, cx| cx.notify()), cx.observe(&signal, |_, _, cx| cx.notify())];
+        // La vista previa va por textura compartida salvo que se pida la copia a
+        // la CPU (para comparar) o que la ventana no pueda abrirla (ver `render`).
+        // Los tests headless no tienen renderer que la abra.
+        #[cfg(not(test))]
+        engine.set_shared_preview(std::env::var_os("ONDA_PREVIEW_CPU").is_none());
         // En los tests headless el planificador es determinista y no admite
         // despertares desde el hilo del compositor.
         #[cfg(not(test))]
@@ -2275,6 +2283,7 @@ impl PreviewView {
             engine,
             bounds: Rc::new(Cell::new(None)),
             images: [None, None],
+            unanswered_surfaces: 0,
             #[cfg(test)]
             renders: 0,
             _subs,
@@ -2423,6 +2432,21 @@ impl PreviewView {
     }
 }
 
+/// Repintados con textura compartida que se esperan a que el renderer diga si
+/// puede abrirla (lo dice al dibujar el primero).
+pub(super) const SHARED_PREVIEW_PATIENCE: u32 = 60;
+
+/// ¿Sigue la vista previa por textura compartida? No si la ventana no pudo
+/// abrir ninguna (otra GPU) ni si, tras `SHARED_PREVIEW_PATIENCE` repintados
+/// con ella, el renderer no ha respondido (un GPUI sin el parche no la dibuja).
+pub(super) fn keeps_shared_preview(status: gpui_kit::SharedSurfaceStatus, unanswered: u32) -> bool {
+    match status {
+        gpui_kit::SharedSurfaceStatus::Working => true,
+        gpui_kit::SharedSurfaceStatus::Failed => false,
+        gpui_kit::SharedSurfaceStatus::Unknown => unanswered < SHARED_PREVIEW_PATIENCE,
+    }
+}
+
 fn canvas_index(canvas: Canvas) -> usize {
     match canvas {
         Canvas::Main => 0,
@@ -2453,7 +2477,24 @@ impl Render for PreviewView {
         });
         let empty = m.config.active_scene().sources.is_empty();
         self.engine.preview_seen();
+        // Si la ventana no puede dibujar la textura compartida, el motor vuelve a
+        // la copia a la CPU y repinta el preview.
+        let status = gpui_kit::shared_surface_status();
+        if self.engine.shared_preview() && !keeps_shared_preview(status, self.unanswered_surfaces) {
+            log::warn!("La ventana no dibuja la textura compartida ({status:?}): preview por copia a la CPU");
+            self.engine.set_shared_preview(false);
+        }
         let shown: ArrayVec<Canvas, 2> = canvases.iter().map(|(c, _)| *c).collect();
+        let surfaces: ArrayVec<(Canvas, gpui_kit::SharedTexture), 2> = shown
+            .iter()
+            .filter_map(|&c| {
+                let frame = self.engine.preview_surface(c)?;
+                Some((c, gpui_kit::SharedTexture { handle: frame.handle, width: frame.width, height: frame.height }))
+            })
+            .collect();
+        if !surfaces.is_empty() && status == gpui_kit::SharedSurfaceStatus::Unknown {
+            self.unanswered_surfaces += 1;
+        }
         let frames: ArrayVec<(Canvas, std::sync::Arc<gpui_kit::RenderImage>), 2> =
             shown.into_iter().filter_map(|c| Some((c, self.preview_image(c, window, cx)?))).collect();
         let hide_chat = self.hide_chat_buttons(cx);
@@ -2521,9 +2562,11 @@ impl Render for PreviewView {
                             },
                             move |_, rects, window, cx| {
                                 for (canvas, rect) in &rects {
-                                    // Respaldo: una imagen copiada a la CPU (en macOS era
-                                    // `paint_surface` con el IOSurface; ver Task 13).
-                                    if let Some((_, image)) = frames.iter().find(|(c, _)| c == canvas) {
+                                    // La textura compartida en la GPU o, de respaldo, una
+                                    // imagen copiada a la CPU.
+                                    if let Some((_, texture)) = surfaces.iter().find(|(c, _)| c == canvas) {
+                                        window.paint_surface(*rect, *texture);
+                                    } else if let Some((_, image)) = frames.iter().find(|(c, _)| c == canvas) {
                                         let _ = window.paint_image(*rect, *rect, Corners::default(), image.clone(), 0, false);
                                     }
                                 }

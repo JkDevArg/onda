@@ -187,13 +187,22 @@ fn stages(s: &Stats, configured: EncoderKind, cx: &App) -> Div {
     v_flex()
         .text_sm()
         .child(row(tr("Composición", "Compositing"), composition, Some(composition_level)))
-        .child(row(
-            tr("Vista previa", "Preview"),
-            // Ruta de respaldo hasta la textura compartida (Task 13): el preview
-            // se reescala en la GPU y se copia a la CPU para pintarlo.
-            tr("Copia a CPU (respaldo), reescalada en la GPU", "CPU copy (fallback), scaled on the GPU").into(),
-            Some(composition_level),
-        ))
+        .child(if s.shared_preview {
+            row(
+                tr("Vista previa", "Preview"),
+                tr("Textura compartida en la GPU, sin copia a la CPU", "Shared GPU texture, no CPU copy").into(),
+                Some(composition_level),
+            )
+        } else {
+            // Respaldo: la ventana no pudo abrir la textura compartida (otra GPU)
+            // o se pidió con ONDA_PREVIEW_CPU. El preview se reescala en la GPU y
+            // se copia a la CPU para pintarlo.
+            row(
+                tr("Vista previa", "Preview"),
+                tr("Copia a CPU (respaldo), reescalada en la GPU", "CPU copy (fallback), scaled on the GPU").into(),
+                Some(if composition_level == Level::Ok { Level::Warn } else { composition_level }),
+            )
+        })
         .children(encoder_rows)
         .child(row(tr("Uso de GPU", "GPU usage"), usage.0, usage.1))
         .child(row(tr("Temperatura", "Temperature"), thermal.0.into(), Some(thermal.1)))

@@ -19,6 +19,7 @@ pub mod d3d;
 pub mod input;
 pub mod net;
 pub mod process;
+pub mod shared;
 pub mod sys;
 pub mod wasapi;
 

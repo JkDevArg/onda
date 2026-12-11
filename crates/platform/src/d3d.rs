@@ -88,8 +88,69 @@ fn create() -> windows::core::Result<Gpu> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+        ID3D11Texture2D,
+    };
+
+    /// Otro dispositivo en la misma GPU, como el de la ventana de la UI.
+    pub(crate) fn separate_device() -> (ID3D11Device, ID3D11DeviceContext) {
+        // SAFETY: llamadas COM con punteros de salida locales.
+        unsafe {
+            let factory: IDXGIFactory6 = CreateDXGIFactory1().unwrap();
+            let adapter: IDXGIAdapter1 =
+                factory.EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE).unwrap();
+            let (mut device, mut context) = (None, None);
+            D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .unwrap();
+            (device.unwrap(), context.unwrap())
+        }
+    }
+
+    /// Un píxel BGRA de `texture` (de `device`), leído a la CPU.
+    pub(crate) fn read_pixel(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        texture: &ID3D11Texture2D,
+        x: usize,
+        y: usize,
+    ) -> [u8; 4] {
+        // SAFETY: la copia de lectura tiene la descripción de `texture` y se lee
+        // dentro de su tamaño.
+        unsafe {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            texture.GetDesc(&mut desc);
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            desc.MiscFlags = 0;
+            let mut staging = None;
+            device.CreateTexture2D(&desc, None, Some(&mut staging)).unwrap();
+            let staging = staging.unwrap();
+            context.CopyResource(&staging, texture);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).unwrap();
+            let row = std::slice::from_raw_parts(
+                (mapped.pData as *const u8).add(y * mapped.RowPitch as usize),
+                desc.Width as usize * 4,
+            );
+            let px = [row[x * 4], row[x * 4 + 1], row[x * 4 + 2], row[x * 4 + 3]];
+            context.Unmap(&staging, 0);
+            px
+        }
+    }
 
     #[test]
     fn the_gpu_is_created_once() {

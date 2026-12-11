@@ -30,10 +30,12 @@ webpki-roots = "1.0.12"
 members = ["crates/platform"]
 exclude = ["vendor"]
 
-# GPUI con un único cambio de rendimiento (ver vendor/gpui-pre/ONDA.md):
-# registrar los elementos enfocables ya no reordena un árbol en cada frame.
+# GPUI parcheado (ver vendor/gpui-pre/ONDA.md): registro de enfocables y vistas
+# cacheadas más baratos, y superficies Direct3D 11 compartidas en Windows.
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
+# Dibuja las superficies (vista previa compartida en la GPU), ver vendor/gpui-pre-windows/ONDA.md.
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 
 [profile.dev]
 opt-level = 1
@@ -57,6 +59,8 @@ strip = true
 [dev-dependencies]
 # test-support directo sobre GPUI (la feature equivalente de gpui-kit arrastra un backend incompatible).
 gpui-pre = { version = "=0.3.12", features = ["test-support"] }
+# render_to_image de la ventana de Windows (prueba de la vista previa compartida).
+gpui-pre-windows = { version = "=0.3.12", features = ["test-support"] }
 
 [build-dependencies]
 embed-resource = "3.0.12"

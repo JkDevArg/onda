@@ -285,6 +285,8 @@ pub struct Stats {
     pub encoders: Vec<EncoderStatus>,
     /// Twitch Enhanced Broadcasting en la emisión en curso.
     pub enhanced: Option<EnhancedState>,
+    /// El preview va por textura compartida en la GPU (si no, copia a la CPU).
+    pub shared_preview: bool,
 }
 
 /// Estado de la imagen de una fuente antes de emitir.
@@ -324,6 +326,11 @@ struct Inner {
     audio_sessions: Mutex<AudioSessions>,
     /// Último preview de cada lienzo, ya copiado a la CPU (ver `Engine::preview_frame`).
     preview: Mutex<[Option<super::sys::CpuImage>; 2]>,
+    /// Con la vista previa compartida (la UI la pide si su GPU puede abrirla),
+    /// el preview va a un ring de texturas compartidas en vez de a la CPU.
+    shared_preview: std::sync::atomic::AtomicBool,
+    /// Última textura compartida publicada de cada lienzo (ver `Engine::preview_surface`).
+    preview_shared: Mutex<[Option<platform::shared::SharedFrame>; 2]>,
     /// Tamaño en pantalla del preview de cada lienzo.
     preview_size: Mutex<[(u32, u32); 2]>,
     /// Mensaje del chat que muestran las fuentes «Chat individual».
@@ -546,6 +553,8 @@ impl Engine {
             capture_slots: Mutex::default(),
             audio_sessions: Mutex::new(AudioSessions::default()),
             preview: Mutex::new([None, None]),
+            shared_preview: std::sync::atomic::AtomicBool::new(false),
+            preview_shared: Mutex::new([None, None]),
             preview_size: Mutex::new([(960, 540), (540, 960)]),
             chat_highlight: Mutex::new(None),
             twitch_alert: Mutex::new(None),
@@ -859,6 +868,21 @@ impl Engine {
     /// textura compartida (Task 13) evita la copia.
     pub fn preview_frame(&self, canvas: Canvas) -> Option<super::sys::CpuImage> {
         self.inner.preview.lock()[ix(canvas)].clone()
+    }
+
+    /// Última textura compartida del preview del lienzo (con `set_shared_preview`).
+    pub fn preview_surface(&self, canvas: Canvas) -> Option<platform::shared::SharedFrame> {
+        self.inner.preview_shared.lock()[ix(canvas)]
+    }
+
+    /// Elige la ruta del preview: textura compartida en la GPU (`true`) o copia
+    /// a la CPU (`false`, la de respaldo). Al cambiar, el preview se repinta.
+    pub fn set_shared_preview(&self, shared: bool) {
+        self.inner.shared_preview.store(shared, Ordering::Relaxed);
+    }
+
+    pub fn shared_preview(&self) -> bool {
+        self.inner.shared_preview.load(Ordering::Relaxed)
     }
 
     pub fn set_preview_size(&self, canvas: Canvas, width: u32, height: u32) {
@@ -1369,6 +1393,7 @@ impl Engine {
             record_secs: record_started.map(|t| t.elapsed().as_secs()).unwrap_or(0),
             streaming: stream_started.is_some(),
             recording: record_started.is_some(),
+            shared_preview: inner.shared_preview.load(Ordering::Relaxed),
             ..Stats::default()
         };
         let session = inner.session.lock();
@@ -1704,6 +1729,19 @@ fn submit_scene(
     Some((pending, None))
 }
 
+/// Publica el preview en el ring compartido del lienzo (lo crea o lo rehace si
+/// cambió el tamaño). `None` si no se pudo: se usa la copia a la CPU.
+fn publish_shared(
+    ring: &mut Option<platform::shared::SharedRing>,
+    preview: &PixelBuffer,
+) -> Option<platform::shared::SharedFrame> {
+    let size = (preview.width() as u32, preview.height() as u32);
+    if ring.as_ref().is_none_or(|r| r.size() != size) {
+        *ring = platform::shared::SharedRing::new(size.0, size.1);
+    }
+    ring.as_mut()?.publish(preview)
+}
+
 /// En el preview sin emisión, lo que sólo va a Twitch se pinta encima de todo,
 /// como en la copia para Twitch. En la salida de programa se queda en `comp`.
 fn on_top_in_preview(comp: &mut Compositor, target: Target, layers: &mut Vec<super::compositor::Layer>) {
@@ -1805,6 +1843,8 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
     let mut was_live = [false; 2];
     let mut was_preview = [false; 2];
     let mut last_preview_size = [(0, 0); 2];
+    let mut rings: [Option<platform::shared::SharedRing>; 2] = [None, None];
+    let mut was_shared = false;
     let mut last_poke_ns = 0u64;
     let mut fps_window = Instant::now();
     let mut fps_frames = 0u32;
@@ -1946,6 +1986,15 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
         let chat_messages = inner.chat_messages.lock().clone();
         let feeds_changed = comps.each_mut().map(|comp| comp.update_feeds(&chat_messages, any_live));
         let preview_size = *inner.preview_size.lock();
+        let shared = inner.shared_preview.load(Ordering::Relaxed);
+        if shared != was_shared {
+            // Otra ruta: el preview se vuelve a pintar aunque la escena no cambie.
+            was_shared = shared;
+            last_preview_size = [(0, 0); 2];
+            if !shared {
+                rings = [None, None];
+            }
+        }
         let mut new_preview: [Option<PixelBuffer>; 2] = [None, None];
 
         let mut program = Duration::ZERO;
@@ -2167,14 +2216,28 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
             }
         }
         if preview_removed.contains(&true) || new_preview.iter().any(Option::is_some) {
-            // La lectura a la CPU, fuera del cerrojo (la UI lo toma para pintar).
-            let images = new_preview.map(|preview| preview.and_then(|p| p.read_bgra()));
+            // Con la textura compartida, una copia en la GPU; si no (o si falla
+            // el ring), la lectura a la CPU, fuera del cerrojo (la UI lo toma para pintar).
+            let mut surfaces = [None, None];
+            let images = [0, 1].map(|i| {
+                let preview = new_preview[i].take()?;
+                if shared {
+                    surfaces[i] = publish_shared(&mut rings[i], &preview);
+                    if surfaces[i].is_some() {
+                        return None;
+                    }
+                }
+                preview.read_bgra()
+            });
             let mut stored = inner.preview.lock();
-            for ((slot, image), removed) in stored.iter_mut().zip(images).zip(preview_removed) {
-                if removed || image.is_some() {
-                    *slot = image;
+            let mut stored_shared = inner.preview_shared.lock();
+            for i in 0..2 {
+                if preview_removed[i] || surfaces[i].is_some() || images[i].is_some() {
+                    stored[i] = images[i].clone();
+                    stored_shared[i] = surfaces[i];
                 }
             }
+            drop(stored_shared);
             drop(stored);
             let _ = inner.preview_tx.try_send(());
         }
@@ -2725,4 +2788,58 @@ fn preview_frame_respects_requested_size() {
     let image = wait((1280, 720));
     assert_eq!(image.bgra.len(), 1280 * 720 * 4);
     engine.shutdown();
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "hw"]
+fn shared_preview_ring_rotates() {
+    let mut cfg = Config::default();
+    cfg.audio.mic_enabled = false;
+    cfg.audio.system_enabled = false;
+    cfg.video.width = 1280;
+    cfg.video.height = 720;
+    let scene_with = |cfg: &mut Config, rgb: u32| {
+        cfg.active_scene_mut().sources = vec![Source::new("Fondo", SourceKind::Color { rgb }, (1280, 720))];
+    };
+    scene_with(&mut cfg, 0x3366CC);
+    let (engine, _preview) = Engine::new(&cfg);
+    engine.set_shared_preview(true);
+    engine.set_scene(cfg.active_scene());
+    engine.set_preview_size(Canvas::Main, 640, 360);
+    // Cada escena nueva es un frame nuevo del preview: se apuntan los handles
+    // en el orden en que se publican.
+    let mut seen: Vec<isize> = Vec::new();
+    let mut last = None;
+    let mut wait_change = |seen: &mut Vec<isize>| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            engine.preview_seen();
+            if let Some(frame) = engine.preview_surface(Canvas::Main)
+                && last != Some(frame.handle)
+            {
+                assert_eq!((frame.width, frame.height), (640, 360));
+                assert!(engine.preview_frame(Canvas::Main).is_none(), "con la textura compartida no se copia a la CPU");
+                last = Some(frame.handle);
+                seen.push(frame.handle);
+                return;
+            }
+            assert!(Instant::now() < deadline, "sin preview nuevo tras {seen:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    wait_change(&mut seen);
+    for rgb in [0xCC3366, 0x66CC33, 0x3366CC, 0xCC3366] {
+        scene_with(&mut cfg, rgb);
+        engine.set_scene(cfg.active_scene());
+        wait_change(&mut seen);
+    }
+    engine.shutdown();
+    // Tres texturas distintas que se repiten en el mismo orden.
+    assert!(seen.len() >= 4, "{seen:?}");
+    let distinct: std::collections::HashSet<_> = seen.iter().collect();
+    assert_eq!(distinct.len(), 3, "{seen:?}");
+    for i in 3..seen.len() {
+        assert_eq!(seen[i], seen[i - 3], "{seen:?}");
+    }
 }

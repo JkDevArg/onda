@@ -9,6 +9,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowO
 mod canvases;
 mod editing;
 mod bench;
+mod shared_surface;
 
 /// Fuerza layout, prepaint y paint de un frame completo (detecta pánicos de render).
 fn frame(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {

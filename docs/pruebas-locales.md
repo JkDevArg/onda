@@ -53,6 +53,9 @@ cargo run --release -- --selftest --secs 20 --snapshot "$env:TEMP\onda-selftest.
 | `--kbps N` | otro bitrate de vídeo |
 | `--no-record` | sólo emite, sin grabar ni verificar el MP4 |
 
+La app (no el selftest) pinta la vista previa con una textura compartida en la GPU. Con la
+variable de entorno `ONDA_PREVIEW_CPU=1` usa la copia a la CPU, para comparar las dos rutas.
+
 Sin argumento `rtmp…` solo graba: sirve sin MediaMTX.
 
 ### Qué es un resultado correcto

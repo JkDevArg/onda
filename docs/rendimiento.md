@@ -79,6 +79,25 @@ cortó. La causa no está identificada. Las hipótesis son una espera del driver
 de la captura de pantalla o del planificador de Windows. Para cerrarlo hace falta
 registrar qué esperaba el compositor cuando un tick llega más de 100 ms tarde.
 
+## Vista previa compartida (Task 13)
+
+La ventana pinta el preview desde una textura compartida en la GPU: un ring de 3 texturas
+BGRA con keyed mutex, que la ventana abre con `OpenSharedResource`. Antes se copiaba a la
+CPU y se subía otra vez a la GPU como imagen de GPUI. Lo que cuesta entregar cada frame del
+preview a 1280×720 en el hilo del compositor (`publishing_costs_less_than_reading_back`,
+`cargo test --release -p onda-platform -- --ignored --nocapture`, 300 frames):
+
+| Ruta | µs por frame |
+| --- | ---: |
+| Copia a la CPU (respaldo) | 3123 |
+| Textura compartida | 50 |
+
+Además, la UI ya no crea una imagen de GPUI con cada frame ni la sube al atlas de la ventana.
+El ahorro solo se nota cuando el preview cambia: con una escena estática el compositor no
+lo vuelve a pintar. La medición con la ventana abierta (CPU del proceso con
+`ONDA_PREVIEW_CPU=1` frente a sin ella) queda pendiente: hay que abrir la ventana de Onda
+en la pantalla.
+
 ## Cómo repetirlo
 
 1. Arrancar MediaMTX: `cd tools/mediamtx; ./mediamtx.exe onda.yml` (ver `docs/pruebas-locales.md`).

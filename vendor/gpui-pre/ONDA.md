@@ -1,8 +1,9 @@
 # gpui-pre 0.3.12 parcheado
 
-Copia de `gpui-pre` 0.3.12 (crates.io) con dos cambios de rendimiento. Sólo incluye lo
-necesario para compilar la librería (sin ejemplos, tests ni benchmarks). Archivos tocados:
-`src/tab_stop.rs`, `src/view.rs`, `src/window.rs` y `src/text_system/line_layout.rs`.
+Copia de `gpui-pre` 0.3.12 (crates.io) con tres cambios. Sólo incluye lo necesario para
+compilar la librería (sin ejemplos, tests ni benchmarks). Archivos tocados: `src/tab_stop.rs`,
+`src/view.rs`, `src/window.rs`, `src/text_system/line_layout.rs`, `src/scene.rs` y
+`src/elements/surface.rs`.
 
 ## 1. Registro de elementos enfocables (`tab_stop.rs`)
 
@@ -47,9 +48,24 @@ Lo comprueban los tests `live_tick_only_rebuilds_the_live_stats` (sólo se rehac
 columnas que cambian) y `a_reused_dock_column_keeps_its_clicks` (una columna reutilizada
 mientras se rehace el panel sigue recibiendo clics y abre su menú).
 
+## 3. Superficies en Windows (`scene.rs`, `elements/surface.rs`, `window.rs`)
+
+En Windows, `surface()`, `SurfaceSource` y `Window::paint_surface` sólo existían para el
+`CVPixelBuffer` de macOS. Ahora hay `SharedTexture { handle, width, height }`, una textura
+BGRA Direct3D 11 de otro dispositivo compartida con un handle «legacy». Con ella se tienen
+`SurfaceSource::D3D11`, `surface()` y `Window::paint_surface(bounds, SharedTexture)` en
+Windows, y `PaintSurface::shared_texture`. El renderer que la dibuja está en
+`vendor/gpui-pre-windows` (ver su `ONDA.md`).
+
+`shared_surface_status()` dice si la ventana ha podido abrir alguna textura compartida
+(`Unknown`, `Working` o `Failed`). Lo actualiza el renderer con `report_shared_surface`.
+Onda lo usa para volver a la copia a la CPU si la ventana no puede, por ejemplo porque está
+en otra GPU. Los cambios llevan «Onda» en los comentarios.
+
 ## Al actualizar gpui-kit
 
 Si gpui-kit pasa a otra versión de `gpui-pre`, el parche deja de aplicarse (cargo avisa de
 que no se usa). Borra `vendor/gpui-pre` y la sección `[patch.crates-io]` de `Cargo.toml`, o
 vuelve a copiar la nueva versión y aplica de nuevo los cambios (buscan «Midulive» en los
-comentarios de `view.rs`, `window.rs` y `line_layout.rs`, y `tab_stop.rs` entero).
+comentarios de `view.rs`, `window.rs` y `line_layout.rs`, «Onda» en `scene.rs`,
+`elements/surface.rs` y `window.rs`, y `tab_stop.rs` entero).
