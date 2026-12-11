@@ -9,6 +9,7 @@
 
 use crate::camera::{copy_sample, device_manager, output_pool, reader_attributes};
 use crate::cv::{BufferPool, PixelBuffer};
+use crate::rotate::Rotator;
 use anyhow::Context;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -30,6 +31,8 @@ pub struct VideoFile {
     duration: Duration,
     has_video: bool,
     has_audio: bool,
+    /// Giro (grados, horario) con que hay que mostrar la imagen.
+    rotation: u32,
     /// Tamaño de la imagen tal como se ve (con la rotación del archivo aplicada),
     /// aunque no se pueda decodificar.
     size: Option<(u32, u32)>,
@@ -76,10 +79,11 @@ impl VideoFile {
                 .map(|d| d.Anonymous.Anonymous.Anonymous.uhVal)
                 .unwrap_or(0);
             let native = reader.GetNativeMediaType(VIDEO, 0).ok();
+            let rotation = native.as_ref().and_then(|kind| kind.GetUINT32(&MF_MT_VIDEO_ROTATION).ok()).unwrap_or(0);
             let size = native.as_ref().and_then(|kind| {
                 let packed = kind.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
                 let (w, h) = ((packed >> 32) as u32, packed as u32);
-                let turned = matches!(kind.GetUINT32(&MF_MT_VIDEO_ROTATION), Ok(90 | 270));
+                let turned = matches!(rotation, 90 | 270);
                 (w > 0 && h > 0).then_some(if turned { (h, w) } else { (w, h) })
             });
             // Sin decodificador para la imagen (HEVC sin su extensión, ProRes…) se
@@ -98,6 +102,7 @@ impl VideoFile {
             Ok(VideoFile {
                 path: path.to_path_buf(),
                 duration: from_100ns(duration as i64),
+                rotation,
                 size,
                 has_video: decodable,
                 has_audio: reader.GetNativeMediaType(AUDIO, 0).is_ok(),
@@ -137,6 +142,7 @@ impl VideoFile {
                 reader.SetStreamSelection(VIDEO, true)?;
                 pool = Some(output_pool(&reader)?);
             }
+            let rotator = pool.as_ref().and_then(|pool| rotator(self.rotation, pool));
             let mut audio = false;
             if self.has_audio {
                 let output = MFCreateMediaType()?;
@@ -159,15 +165,36 @@ impl VideoFile {
                 let position = PROPVARIANT::from((start.as_nanos() / 100) as i64);
                 reader.SetCurrentPosition(&GUID::zeroed(), &position)?;
             }
-            Ok(Reader { reader, pool, _manager: manager, start, video_done: !with_video, audio_done: !audio })
+            Ok(Reader {
+                reader,
+                pool,
+                rotation: self.rotation,
+                rotator,
+                _manager: manager,
+                start,
+                video_done: !with_video,
+                audio_done: !audio,
+            })
         }
     }
+}
+
+/// Rotador para los frames de `pool` si el archivo pide giro. Si la GPU no
+/// sabe girar, el vídeo se ve sin girar (con aviso).
+fn rotator(rotation: u32, pool: &BufferPool) -> Option<Rotator> {
+    Rotator::new(rotation, (pool.width, pool.height), pool.format(), pool.matrix())
+        .map_err(|e| log::warn!("Vídeo girado {rotation}°: se muestra sin girar ({e:#})"))
+        .ok()
+        .flatten()
 }
 
 /// Una pasada por el archivo.
 pub struct Reader {
     reader: IMFSourceReader,
     pool: Option<BufferPool>,
+    rotation: u32,
+    /// Endereza los frames de los vídeos marcados con giro (móviles).
+    rotator: Option<Rotator>,
     /// El gestor DXGI tiene que vivir lo mismo que el lector.
     _manager: Option<IMFDXGIDeviceManager>,
     /// Media Foundation salta al fotograma clave anterior: lo de antes se descarta.
@@ -204,9 +231,19 @@ impl Reader {
             let (sample, at, changed) = read(&self.reader, VIDEO, &mut self.video_done)?;
             if changed || self.pool.is_none() {
                 self.pool = output_pool(&self.reader).map_err(|e| log::warn!("Vídeo: {e}")).ok();
+                self.rotator = self.pool.as_ref().and_then(|pool| rotator(self.rotation, pool));
             }
             if at + Duration::from_millis(1) < self.start {
                 continue;
+            }
+            if let Some(turn) = &self.rotator {
+                match turn.rotate(&sample) {
+                    Ok(frame) => return Some((frame, at)),
+                    Err(e) => {
+                        log::warn!("Vídeo: no se pudo girar ({e:#}); se muestra sin girar");
+                        self.rotator = None;
+                    }
+                }
             }
             let pool = self.pool.as_ref()?;
             match copy_sample(&sample, pool) {
@@ -345,6 +382,22 @@ mod tests {
             peak = block.iter().fold(peak, |p, s| p.max(s.abs()));
         }
         assert!(peak > 0.05, "audio en silencio: {peak}");
+    }
+
+    #[test]
+    fn rotated_videos_come_upright() {
+        // Grabado en horizontal (320×240, marca roja arriba a la izquierda) y
+        // marcado para verse girado, como los vídeos verticales de un móvil.
+        // ffmpeg lo muestra a 240×320 con la marca abajo a la izquierda.
+        let file = VideoFile::open(&data("patron-girado.mp4")).unwrap();
+        assert_eq!(file.size(), Some((240, 320)));
+        let mut reader = file.reader(Duration::ZERO, true).unwrap();
+        let (frame, _) = reader.next_video().unwrap();
+        assert_eq!((frame.width(), frame.height()), (240, 320));
+        let (luma, _) = frame.read_nv12().unwrap();
+        let y = |x: usize, row: usize| luma[row * 240 + x];
+        assert!(y(20, 300) > 60, "falta la marca abajo a la izquierda: {}", y(20, 300));
+        assert!(y(20, 20) < 30 && y(200, 300) < 30, "marca fuera de sitio: {} {}", y(20, 20), y(200, 300));
     }
 
     #[test]

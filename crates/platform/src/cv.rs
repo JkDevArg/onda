@@ -334,6 +334,10 @@ impl BufferPool {
         self.format
     }
 
+    pub fn matrix(&self) -> ColorMatrix {
+        self.matrix
+    }
+
     /// Un frame libre del pool (reutiliza los que ya nadie usa).
     pub fn next(&self) -> Option<PixelBuffer> {
         let mut frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());

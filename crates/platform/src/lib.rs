@@ -20,6 +20,7 @@ pub mod input;
 pub mod media;
 pub mod net;
 pub mod process;
+mod rotate;
 pub mod shared;
 pub mod text;
 pub mod sys;
