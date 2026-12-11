@@ -20,6 +20,7 @@ pub mod input;
 pub mod net;
 pub mod process;
 pub mod shared;
+pub mod text;
 pub mod sys;
 pub mod wasapi;
 

@@ -18,6 +18,8 @@ anyhow = "1.0.104"
 log = "0.4.35"
 # Para `#[implement]` (manejador COM del loopback por proceso); la misma versión que usa `windows`.
 windows-core = "0.62.2"
+# `Vector2` de Direct2D (DrawTextLayout); la misma versión que usa `windows`.
+windows-numerics = "0.3.1"
 
 [dependencies.windows]
 version = "0.62"
@@ -28,13 +30,17 @@ features = [
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
     "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
     "Win32_Networking_WinSock",
