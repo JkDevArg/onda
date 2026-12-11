@@ -113,23 +113,39 @@ fn open_file(path: &str, cancelled: &AtomicBool) -> Option<VideoFile> {
     }
 }
 
-fn play(path: &str, slot: &FrameSlot, control: &VideoControl, cancelled: &AtomicBool, active: &AtomicBool, fps: u32) {
-    if path.is_empty() {
-        return;
-    }
-    let Some(file) = open_file(path, cancelled) else { return };
+/// Lo que se sabe del archivo; se vuelve a leer si cambia o deja de leerse.
+struct Media {
+    file: VideoFile,
+    duration: Duration,
+    has_audio: bool,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn modified_at(path: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+fn load(path: &str, cancelled: &AtomicBool) -> Option<Media> {
+    let modified = modified_at(path);
+    let file = open_file(path, cancelled)?;
     let duration = file.duration().as_secs_f64();
     // Una duración absurda (archivo dañado) desbordaría `origin + duration`: se
     // trata como desconocida.
     let known = duration.is_finite() && duration > 0.0 && duration < MAX_DURATION_SECS;
     let duration = Duration::from_secs_f64(if known { duration } else { 0.0 });
+    Some(Media { has_audio: file.has_audio(), file, duration, modified })
+}
+
+fn play(path: &str, slot: &FrameSlot, control: &VideoControl, cancelled: &AtomicBool, active: &AtomicBool, fps: u32) {
+    if path.is_empty() {
+        return;
+    }
+    let Some(mut media) = load(path, cancelled) else { return };
     // Con duración desconocida no se puede retomar a mitad: siempre con imagen,
     // y la pasada no se corta aunque nadie use los frames.
     let always = AtomicBool::new(true);
-    let active = if duration.is_zero() { &always } else { active };
-    let has_audio = file.has_audio();
     let mut origin = super::sys::video_ticks(Instant::now(), fps).2;
-    let mut failures = 0;
+    let mut failures = 0u32;
     // Dónde sigue la pasada en curso tras un cambio (posición y audio entregado).
     let mut resume: Option<(Duration, Duration)> = None;
     while !cancelled.load(Ordering::Relaxed) {
@@ -139,14 +155,16 @@ fn play(path: &str, slot: &FrameSlot, control: &VideoControl, cancelled: &Atomic
             std::thread::sleep((ahead - VIDEO_LEAD).min(MAX_WAIT));
             continue;
         }
+        let duration = media.duration;
+        let active = if duration.is_zero() { &always } else { active };
         let with_video = active.load(Ordering::Relaxed);
         let (start, audio_from) = resume.take().unwrap_or_default();
         let end = if !start.is_zero() && start >= duration {
             PassEnd::Finished { produced: true }
-        } else if !with_video && !has_audio {
+        } else if !with_video && !media.has_audio {
             wait_inactive(origin, duration, active, cancelled)
         } else {
-            match file.reader(start, with_video) {
+            match media.file.reader(start, with_video) {
                 Ok(mut pass) => run_pass(&mut pass, origin, audio_from, slot, control, cancelled, active, with_video),
                 Err(e) => {
                     log::warn!("Vídeo {path}: {e:#}");
@@ -167,21 +185,22 @@ fn play(path: &str, slot: &FrameSlot, control: &VideoControl, cancelled: &Atomic
             // Retomada a mitad, puede no quedar nada que leer: no es un fallo.
             PassEnd::Finished { produced: false } if start.is_zero() => {
                 // El archivo dejó de poderse leer (borrado, disco dormido): se
-                // reintenta cada vez más espaciado (hasta 30 s).
+                // reintenta cada vez más espaciado (1 s, 2 s… hasta 30 s), sin
+                // esperar a que pase lo que duraba, y con sus datos leídos de nuevo.
                 failures += 1;
-                if failures == 3 {
+                if failures == 1 {
                     log::warn!("No se pudo reproducir el vídeo {path}; se seguirá reintentando");
                 }
-                if failures >= 3 {
-                    let wait = Duration::from_secs((1u64 << (failures - 3).min(5)).min(30));
-                    if !sleep_unless_cancelled(wait, cancelled) {
-                        return;
-                    }
-                    origin = super::sys::video_ticks(Instant::now(), fps).2;
-                    continue;
+                let wait = Duration::from_secs((1u64 << (failures - 1).min(5)).min(30));
+                if !sleep_unless_cancelled(wait, cancelled) {
+                    return;
                 }
+                let Some(reloaded) = load(path, cancelled) else { return };
+                media = reloaded;
+                origin = super::sys::video_ticks(Instant::now(), fps).2;
+                continue;
             }
-            PassEnd::Finished { produced: true } if failures >= 3 => {
+            PassEnd::Finished { produced: true } if failures > 0 => {
                 log::info!("Vídeo {path}: reproducción recuperada");
                 failures = 0;
             }
@@ -195,10 +214,23 @@ fn play(path: &str, slot: &FrameSlot, control: &VideoControl, cancelled: &Atomic
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        // Si el archivo cambió (otro con el mismo nombre), vale lo nuevo: su
+        // duración y sus pistas.
+        let mut reloaded = false;
+        if modified_at(path) != media.modified {
+            log::info!("Vídeo {path}: el archivo cambió, se vuelve a leer");
+            let Some(fresh) = load(path, cancelled) else { return };
+            media = fresh;
+            reloaded = true;
+        }
         // La vuelta empieza justo donde acaba la anterior; si ya vamos tarde, desde ahora.
         let next = origin + duration;
         let now = Instant::now();
-        origin = if paused || duration.is_zero() || now.saturating_duration_since(next) > Duration::from_millis(250) {
+        origin = if reloaded
+            || paused
+            || duration.is_zero()
+            || now.saturating_duration_since(next) > Duration::from_millis(250)
+        {
             super::sys::video_ticks(now, fps).2
         } else {
             next
@@ -385,6 +417,33 @@ mod tests {
         assert_eq!(watch(&slot, 0.5), 0, "decodifica sin que nadie mire");
         active.store(true, Ordering::Relaxed);
         assert!(watch(&slot, 0.6) >= 5, "no retoma al volver a mirar");
+    }
+
+    fn data(name: &str) -> String {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/crates/platform/tests/data/").to_string() + name
+    }
+
+    #[test]
+    fn player_follows_a_replaced_file() {
+        // Sin bucle, tras la primera pasada no hay ningún lector abierto: se
+        // puede cambiar el archivo y, al reanudar, debe valer lo nuevo (aquí,
+        // que ahora tiene audio).
+        let dir = std::env::temp_dir().join(format!("onda-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cambia.mp4");
+        std::fs::copy(data("patron-impar.mp4"), &path).unwrap();
+        let (slot, control) = (Arc::new(FrameSlot::default()), Arc::new(VideoControl::default()));
+        control.looping.store(false, Ordering::Relaxed);
+        let player =
+            VideoPlayer::start(path.to_str().unwrap(), slot.clone(), control.clone(), Arc::new(AtomicBool::new(true)), 30);
+        watch(&slot, 1.5);
+        assert!(!control.audio.is_live(), "el primero no tiene audio");
+        std::fs::copy(pattern(), &path).unwrap();
+        control.looping.store(true, Ordering::Relaxed);
+        watch(&slot, 0.8);
+        assert!(control.audio.is_live(), "sigue con los datos del archivo anterior");
+        drop(player);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
