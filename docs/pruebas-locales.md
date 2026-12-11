@@ -51,6 +51,8 @@ cargo run --release -- --selftest --secs 20 --snapshot "$env:TEMP\onda-selftest.
 | `--system-audio` | añade lo que suena en el equipo (sin capturar la pantalla) |
 | `--display` / `--display-full` | añade la pantalla (en un recuadro, o a lienzo completo con `--display-full`) y el audio del sistema |
 | `--kbps N` | otro bitrate de vídeo |
+| `--video RUTA` | añade ese archivo de vídeo en bucle; su audio sustituye al tono |
+| `--countdown` | añade una cuenta atrás corta con fondo |
 | `--no-record` | sólo emite, sin grabar ni verificar el MP4 |
 
 La app (no el selftest) pinta la vista previa con una textura compartida en la GPU. Con la
@@ -69,5 +71,4 @@ Sin argumento `rtmp…` solo graba: sirve sin MediaMTX.
   falla, imprime `FALLO MP4: …` y sale con código 1.
 - El MP4 se reproduce en la app Reproductor multimedia.
 
-Limitación conocida (fase 2): el texto todavía no se dibuja en Windows (DirectWrite), así
-que el snapshot muestra solo el fondo y la barra.
+El texto se dibuja con DirectWrite: el snapshot muestra el fondo, la barra y «Onda selftest».
