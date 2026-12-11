@@ -15,7 +15,7 @@
 
 use super::sys::{BufferPool, ColorMatrix, PixelBuffer, PixelFormat};
 use crate::config::{
-    ChatHighlight, ChatMessage, Countdown, Mask, Scene, Source, SourceKind, TwitchAlert, contain,
+    ChatHighlight, ChatMessage, Countdown, CountdownFont, CountdownStyle, CountdownWeight, Mask, Scene, Source, SourceKind, TwitchAlert, contain,
 };
 use platform::compose::{Composer, DrawLayer, Fence, LayerUniforms, Scratch, Texture};
 use std::collections::HashMap;
@@ -452,16 +452,18 @@ impl Compositor {
                     self.seen_loaded_seq = self.cache.borrow().loaded_seq;
                     loaded.map(|image| (LayerFrame::Raster(image), None))
                 }
-                SourceKind::Text { .. } => self
-                    .cached(source, ImageDetail::Static, |_| text_raster("texto"))
+                SourceKind::Text { text, size, rgb } => self
+                    .cached(source, ImageDetail::Static, |_| rasterize_card(&text_card(text, *size, *rgb)?))
                     .map(|image| (LayerFrame::Raster(image), None)),
                 SourceKind::Countdown(countdown) => {
                     let detail = ImageDetail::Countdown {
                         seconds: countdown.remaining_secs(now_ms),
                         finished: countdown.is_finished(now_ms),
                     };
-                    self.cached(source, detail, |_| text_raster("cuenta atrás"))
-                        .map(|image| (LayerFrame::Raster(image), None))
+                    self.cached(source, detail, |_| {
+                        rasterize_card(&countdown_card(&countdown.display_text(now_ms), &countdown.style)?)
+                    })
+                    .map(|image| (LayerFrame::Raster(image), None))
                 }
                 SourceKind::Chat(style) => {
                     let Some((chat, pose)) = self.shown_chat() else {
@@ -752,11 +754,70 @@ impl Compositor {
     }
 }
 
-/// Rasteriza texto (texto, cuenta atrás, tarjeta del chat): DirectWrite llega
-/// en la fase 2. Hasta entonces la fuente no se dibuja.
+/// La tarjeta del chat todavía no se dibuja en Windows (plan aparte: depende del
+/// login de Twitch y YouTube). Hasta entonces la fuente no se dibuja.
 fn text_raster(kind: &'static str) -> Option<PixelBuffer> {
-    super::not_yet_on_windows(kind, "el texto se dibuja con DirectWrite en la fase 2");
+    super::not_yet_on_windows(kind, "la tarjeta del chat llega en un plan aparte");
     None
+}
+
+// ---------- Textos con DirectWrite ----------
+
+/// Pinta `card` y la sube como frame BGRA premultiplicado.
+fn rasterize_card(card: &platform::text::Card) -> Option<PixelBuffer> {
+    let pixels = platform::text::rasterize(card)?;
+    PixelBuffer::from_bgra(card.width, card.height, &pixels)
+}
+
+/// Lado de una tarjeta en píxeles; `None` si no es un tamaño que se pueda pintar.
+fn card_side(side: f32) -> Option<u32> {
+    let side = side.ceil();
+    (side.is_finite() && (1.0..=16384.0).contains(&side)).then_some(side as u32)
+}
+
+/// Un texto suelto (fuente «Texto»): negrita del sistema, del tamaño de su caja.
+fn text_card(text: &str, size: f32, rgb: u32) -> Option<platform::text::Card> {
+    use platform::text::{Card, Family, Font, TextRun};
+    let font = Font { family: Family::System, size: size.clamp(4.0, 2000.0), weight: 700, tabular: false };
+    let (w, h) = platform::text::measure(text, &font)?;
+    let run = TextRun { text: text.to_string(), font, rgb, x: 0.0, y: 0.0 };
+    Some(Card { width: card_side(w)?, height: card_side(h)?, fills: Vec::new(), texts: vec![run] })
+}
+
+/// Fuente de la cuenta atrás, siempre con cifras de ancho fijo.
+fn countdown_font(style: &CountdownStyle) -> platform::text::Font {
+    use platform::text::Family;
+    let family = match style.font {
+        CountdownFont::System => Family::System,
+        CountdownFont::Rounded => Family::Rounded,
+        CountdownFont::Serif => Family::Serif,
+        CountdownFont::Mono => Family::Mono,
+    };
+    let weight = match style.weight {
+        CountdownWeight::Regular => 400,
+        CountdownWeight::Semibold => 600,
+        CountdownWeight::Bold => 700,
+        CountdownWeight::Black => 900,
+    };
+    platform::text::Font { family, size: style.size.clamp(4.0, 2000.0), weight, tabular: true }
+}
+
+/// Texto de la cuenta atrás con su caja de fondo opcional (esquinas redondeadas).
+fn countdown_card(text: &str, style: &CountdownStyle) -> Option<platform::text::Card> {
+    use platform::text::{Card, Fill, TextRun};
+    let font = countdown_font(style);
+    let (tw, th) = platform::text::measure(text, &font)?;
+    let (tw, th) = (tw.ceil(), th.ceil());
+    let pad = if style.background { style.bg_padding.clamp(0.0, 1000.0).round() } else { 0.0 };
+    let (w, h) = (tw + pad * 2.0, th + pad * 2.0);
+    let fills = if style.background {
+        let radius = style.bg_radius.max(0.0).min(w.min(h) / 2.0);
+        vec![Fill { x: 0.0, y: 0.0, w, h, rgb: style.bg_rgb, alpha: style.bg_opacity.clamp(0.0, 1.0), radius }]
+    } else {
+        Vec::new()
+    };
+    let run = TextRun { text: text.to_string(), font, rgb: style.rgb, x: pad, y: pad };
+    Some(Card { width: card_side(w)?, height: card_side(h)?, fills, texts: vec![run] })
 }
 
 /// Lee y decodifica una imagen de archivo (PNG o JPEG) a un frame BGRA
@@ -1149,24 +1210,15 @@ pub fn image_size(path: &str) -> Option<(f32, f32)> {
     (w > 0 && h > 0).then_some((w as f32, h as f32))
 }
 
-/// Tamaño aproximado de un texto en una línea a `size` px: cifras de ancho fijo
-/// (0,6 em) y una caja de 1,2 em de alto. Lo sustituye DirectWrite en la fase 2.
-fn approx_text_size(text: &str, size: f32) -> (f32, f32) {
-    let size = size.clamp(4.0, 2000.0);
-    ((text.chars().count() as f32 * size * 0.6).ceil(), (size * 1.2).ceil())
-}
 
 /// Tamaño de la caja de una cuenta atrás: el de su texto más ancho (duración
 /// completa o texto final), en píxeles de lienzo.
 pub fn countdown_size(countdown: &Countdown) -> Option<(f32, f32)> {
-    let style = &countdown.style;
-    let pad = if style.background { style.bg_padding.clamp(0.0, 1000.0).round() * 2.0 } else { 0.0 };
     countdown
         .layout_texts()
         .iter()
-        .filter(|text| !text.is_empty())
-        .map(|text| approx_text_size(text, style.size))
-        .map(|(w, h)| (w + pad, h + pad))
+        .filter_map(|text| countdown_card(text, &countdown.style))
+        .map(|card| (card.width as f32, card.height as f32))
         .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
 }
 
@@ -1266,6 +1318,59 @@ mod tests {
         countdown.style.background = true;
         countdown.style.bg_padding = 10.0;
         assert_eq!(countdown_size(&countdown), Some((w + 20.0, h + 20.0)));
+    }
+
+    fn raster_size(layer: &Layer) -> Option<(usize, usize)> {
+        match &layer.content {
+            LayerContent::Frame(LayerFrame::Raster(r)) => Some((r.buffer.width(), r.buffer.height())),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn text_source_draws_a_raster_of_its_measured_size() {
+        let mut comp = Compositor::new(GpuResources::prepare().expect("GPU"));
+        comp.set_canvas(1920, 1080);
+        let mut scene = Scene::new("Texto");
+        let kind = SourceKind::Text { text: "Onda".into(), size: 96.0, rgb: 0xFFFFFF };
+        scene.sources.push(Source::new("Título", kind, (1920, 1080)));
+        let layers = comp.compose(&scene, |_| None);
+        assert_eq!(layers.len(), 1, "el texto no produjo capa");
+        let font = platform::text::Font { family: platform::text::Family::System, size: 96.0, weight: 700, tabular: false };
+        let (w, h) = platform::text::measure("Onda", &font).unwrap();
+        assert_eq!(raster_size(&layers[0]), Some((w.ceil() as usize, h.ceil() as usize)));
+    }
+
+    #[test]
+    fn countdown_digits_have_fixed_width() {
+        let mut ones = Countdown::default();
+        ones.duration_secs = 11 * 60 + 11;
+        let mut eights = Countdown::default();
+        eights.duration_secs = 58 * 60 + 58;
+        let (a, b) = (countdown_size(&ones).unwrap(), countdown_size(&eights).unwrap());
+        assert!((a.0 - b.0).abs() <= 1.0 && a.1 == b.1, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn countdown_fonts_are_distinct() {
+        let mut system = Countdown::default();
+        system.style.background = false;
+        let mut serif = system.clone();
+        serif.style.font = CountdownFont::Serif;
+        let mut mono = system.clone();
+        mono.style.font = CountdownFont::Mono;
+        let sizes = [countdown_size(&system).unwrap(), countdown_size(&serif).unwrap(), countdown_size(&mono).unwrap()];
+        assert!(sizes[0] != sizes[1] && sizes[0] != sizes[2] && sizes[1] != sizes[2], "{sizes:?}");
+    }
+
+    #[test]
+    fn huge_text_does_not_panic() {
+        let mut comp = Compositor::new(GpuResources::prepare().expect("GPU"));
+        comp.set_canvas(1920, 1080);
+        let mut scene = Scene::new("Texto");
+        let kind = SourceKind::Text { text: "W".repeat(5000), size: 2000.0, rgb: 0xFFFFFF };
+        scene.sources.push(Source::new("Enorme", kind, (1920, 1080)));
+        assert!(comp.compose(&scene, |_| None).is_empty());
     }
 }
 
