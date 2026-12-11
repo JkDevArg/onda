@@ -30,7 +30,8 @@ pub struct VideoFile {
     duration: Duration,
     has_video: bool,
     has_audio: bool,
-    /// Tamaño de la imagen tal como se ve (con la rotación del archivo aplicada).
+    /// Tamaño de la imagen tal como se ve (con la rotación del archivo aplicada),
+    /// aunque no se pueda decodificar.
     size: Option<(u32, u32)>,
 }
 
@@ -43,6 +44,26 @@ fn open_reader(path: &Path, manager: Option<&IMFDXGIDeviceManager>) -> anyhow::R
 
 fn from_100ns(units: i64) -> Duration {
     Duration::from_nanos(units.max(0) as u64 * 100)
+}
+
+/// Pide al lector la imagen en NV12: falla si no hay decodificador para el formato.
+fn nv12_output(reader: &IMFSourceReader) -> windows::core::Result<()> {
+    // SAFETY: llamadas COM sobre un lector válido; el tipo se crea aquí.
+    unsafe {
+        let output = MFCreateMediaType()?;
+        output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        output.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+        reader.SetCurrentMediaType(VIDEO, None, &output)
+    }
+}
+
+fn decodes_to_nv12(reader: &IMFSourceReader) -> bool {
+    nv12_output(reader).is_ok()
+}
+
+/// Código de cuatro letras de un subtipo de Media Foundation (p. ej. «HEVC»).
+fn fourcc(code: u32) -> String {
+    code.to_le_bytes().iter().map(|&b| if b.is_ascii_graphic() { b as char } else { '?' }).collect()
 }
 
 impl VideoFile {
@@ -61,11 +82,24 @@ impl VideoFile {
                 let turned = matches!(kind.GetUINT32(&MF_MT_VIDEO_ROTATION), Ok(90 | 270));
                 (w > 0 && h > 0).then_some(if turned { (h, w) } else { (w, h) })
             });
+            // Sin decodificador para la imagen (HEVC sin su extensión, ProRes…) se
+            // reproduce sólo el audio, y se avisa una vez con el formato.
+            let decodable = native.as_ref().is_some_and(|kind| {
+                let ok = decodes_to_nv12(&reader);
+                if !ok {
+                    let codec = kind.GetGUID(&MF_MT_SUBTYPE).map(|g| fourcc(g.data1)).unwrap_or_default();
+                    log::warn!(
+                        "{}: Windows no puede decodificar la imagen ({codec}); se reproduce sólo el audio",
+                        path.display()
+                    );
+                }
+                ok
+            });
             Ok(VideoFile {
                 path: path.to_path_buf(),
                 duration: from_100ns(duration as i64),
                 size,
-                has_video: native.is_some(),
+                has_video: decodable,
                 has_audio: reader.GetNativeMediaType(AUDIO, 0).is_ok(),
             })
         }
@@ -75,6 +109,7 @@ impl VideoFile {
         self.duration
     }
 
+    /// Tiene imagen que Windows sabe decodificar.
     pub fn has_video(&self) -> bool {
         self.has_video
     }
@@ -98,10 +133,7 @@ impl VideoFile {
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             let mut pool = None;
             if with_video {
-                let output = MFCreateMediaType()?;
-                output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                output.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
-                reader.SetCurrentMediaType(VIDEO, None, &output).context("el vídeo no se puede decodificar a NV12")?;
+                nv12_output(&reader).context("el vídeo no se puede decodificar a NV12")?;
                 reader.SetStreamSelection(VIDEO, true)?;
                 pool = Some(output_pool(&reader)?);
             }
@@ -298,6 +330,21 @@ mod tests {
         let mut reader = file.reader(Duration::ZERO, true).unwrap();
         let (frame, _) = reader.next_video().unwrap();
         assert_eq!((frame.width(), frame.height()), (640, 360));
+    }
+
+    #[test]
+    fn audio_plays_when_the_video_cannot_be_decoded() {
+        // Windows no trae decodificador de ProRes (como el HEVC sin su extensión).
+        let file = VideoFile::open(&data("prores-con-audio.mov")).unwrap();
+        assert!(!file.has_video() && file.has_audio());
+        assert_eq!(file.size(), Some((160, 120)));
+        let mut reader = file.reader(Duration::ZERO, true).expect("abre aunque la imagen no se pueda decodificar");
+        assert!(reader.next_video().is_none());
+        let mut peak = 0f32;
+        while let Some((block, _)) = reader.next_audio() {
+            peak = block.iter().fold(peak, |p, s| p.max(s.abs()));
+        }
+        assert!(peak > 0.05, "audio en silencio: {peak}");
     }
 
     #[test]
