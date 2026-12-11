@@ -69,12 +69,8 @@ impl Machine for System {
         crate::engine::compositor::image_size(path)
     }
     fn video_size(&self, path: &str) -> Option<(f32, f32)> {
-        if !Path::new(path).is_file() {
-            return None;
-        }
-        // Task 6 / fase 2: se mide con Media Foundation (IMFSourceReader).
-        crate::engine::not_yet_on_windows("vídeo", path);
-        None
+        let (w, h) = platform::media::VideoFile::open(Path::new(path)).ok()?.size()?;
+        Some((w as f32, h as f32))
     }
     fn countdown_size(&self, countdown: &Countdown) -> Option<(f32, f32)> {
         crate::engine::compositor::countdown_size(countdown)

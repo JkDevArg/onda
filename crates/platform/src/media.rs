@@ -30,6 +30,8 @@ pub struct VideoFile {
     duration: Duration,
     has_video: bool,
     has_audio: bool,
+    /// Tamaño de la imagen tal como se ve (con la rotación del archivo aplicada).
+    size: Option<(u32, u32)>,
 }
 
 fn open_reader(path: &Path, manager: Option<&IMFDXGIDeviceManager>) -> anyhow::Result<IMFSourceReader> {
@@ -52,10 +54,18 @@ impl VideoFile {
                 .GetPresentationAttribute(SOURCE, &MF_PD_DURATION)
                 .map(|d| d.Anonymous.Anonymous.Anonymous.uhVal)
                 .unwrap_or(0);
+            let native = reader.GetNativeMediaType(VIDEO, 0).ok();
+            let size = native.as_ref().and_then(|kind| {
+                let packed = kind.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
+                let (w, h) = ((packed >> 32) as u32, packed as u32);
+                let turned = matches!(kind.GetUINT32(&MF_MT_VIDEO_ROTATION), Ok(90 | 270));
+                (w > 0 && h > 0).then_some(if turned { (h, w) } else { (w, h) })
+            });
             Ok(VideoFile {
                 path: path.to_path_buf(),
                 duration: from_100ns(duration as i64),
-                has_video: reader.GetNativeMediaType(VIDEO, 0).is_ok(),
+                size,
+                has_video: native.is_some(),
                 has_audio: reader.GetNativeMediaType(AUDIO, 0).is_ok(),
             })
         }
@@ -71,6 +81,11 @@ impl VideoFile {
 
     pub fn has_audio(&self) -> bool {
         self.has_audio
+    }
+
+    /// Ancho y alto de la imagen, si tiene.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        self.size
     }
 
     /// Un lector desde `start`; sin `with_video` sólo se decodifica el audio.
@@ -220,6 +235,8 @@ mod tests {
         let file = VideoFile::open(&data("patron-2s.mp4")).unwrap();
         assert!((file.duration().as_secs_f64() - 2.0).abs() < 0.1, "{:?}", file.duration());
         assert!(file.has_video() && file.has_audio());
+        assert_eq!(file.size(), Some((320, 240)));
+        assert_eq!(VideoFile::open(&data("patron-impar.mp4")).unwrap().size(), Some((854, 480)));
     }
 
     #[test]
