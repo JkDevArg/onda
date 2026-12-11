@@ -290,6 +290,17 @@ mod tests {
     }
 
     #[test]
+    fn frames_have_the_display_size_not_the_decoder_padding() {
+        // H.264 codifica en macrobloques de 16: 360 filas viajan como 368 y el
+        // decodificador marca la imagen útil con la apertura.
+        let file = VideoFile::open(&data("patron-360p.mp4")).unwrap();
+        assert_eq!(file.size(), Some((640, 360)));
+        let mut reader = file.reader(Duration::ZERO, true).unwrap();
+        let (frame, _) = reader.next_video().unwrap();
+        assert_eq!((frame.width(), frame.height()), (640, 360));
+    }
+
+    #[test]
     fn missing_file_is_an_error() {
         assert!(VideoFile::open(&data("no-existe.mp4")).is_err());
     }

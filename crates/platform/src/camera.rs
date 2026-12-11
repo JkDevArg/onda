@@ -211,14 +211,46 @@ fn configure(reader: &IMFSourceReader, want: (u32, u32, u32)) -> anyhow::Result<
     Ok(())
 }
 
-/// Pool para el formato de salida actual del lector: NV12 del tamaño del frame,
+/// Parte visible del frame: los decodificadores entregan el tamaño codificado
+/// (en H.264, múltiplo de 16: 1080 filas viajan como 1088) y marcan la imagen
+/// útil con la apertura. Sólo se recorta por abajo y a la derecha, que es como
+/// la marcan los codificadores; un desplazamiento se ignora (con aviso).
+fn visible_size(kind: &IMFMediaType, frame: (u32, u32)) -> (u32, u32) {
+    for key in [&MF_MT_MINIMUM_DISPLAY_APERTURE, &MF_MT_GEOMETRIC_APERTURE] {
+        let mut area = MFVideoArea::default();
+        let mut len = 0u32;
+        // SAFETY: el blob se copia en una MFVideoArea local de su mismo tamaño.
+        let read = unsafe {
+            let bytes = std::slice::from_raw_parts_mut(
+                (&mut area as *mut MFVideoArea).cast::<u8>(),
+                std::mem::size_of::<MFVideoArea>(),
+            );
+            kind.GetBlob(key, bytes, Some(&mut len))
+        };
+        if read.is_err() || len as usize != std::mem::size_of::<MFVideoArea>() {
+            continue;
+        }
+        let (w, h) = (area.Area.cx, area.Area.cy);
+        if w <= 0 || h <= 0 || w as u32 > frame.0 || h as u32 > frame.1 {
+            continue;
+        }
+        if area.OffsetX.value != 0 || area.OffsetY.value != 0 {
+            log::warn!("Vídeo: apertura desplazada ({}, {}): se usa desde la esquina", area.OffsetX.value, area.OffsetY.value);
+        }
+        return (w as u32, h as u32);
+    }
+    frame
+}
+
+/// Pool para el formato de salida actual del lector: NV12 del tamaño visible,
 /// BT.601 hasta 720 de ancho (SD) y BT.709 por encima; rango completo si lo dice.
 pub(crate) fn output_pool(reader: &IMFSourceReader) -> anyhow::Result<BufferPool> {
     // SAFETY: llamadas COM sobre un lector válido.
     unsafe {
         let kind = reader.GetCurrentMediaType(VIDEO)?;
         let size = kind.GetUINT64(&MF_MT_FRAME_SIZE)?;
-        let (width, height) = ((size >> 32) as u32 & !1, size as u32 & !1);
+        let (width, height) = visible_size(&kind, ((size >> 32) as u32, size as u32));
+        let (width, height) = (width & !1, height & !1);
         let full = kind.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).is_ok_and(|r| r == MFNominalRange_0_255.0 as u32);
         let format = if full { PixelFormat::Nv12Full } else { PixelFormat::Nv12Video };
         let matrix = if width <= 720 { ColorMatrix::Bt601 } else { ColorMatrix::Bt709 };
