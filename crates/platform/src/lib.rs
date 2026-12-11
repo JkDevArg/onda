@@ -17,6 +17,7 @@ pub mod mf;
 pub mod cv;
 pub mod d3d;
 pub mod input;
+pub mod media;
 pub mod net;
 pub mod process;
 pub mod shared;

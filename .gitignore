@@ -2,6 +2,8 @@ target
 dist
 .env.local
 *.mp4
+# Vídeos sintéticos de prueba (patrón y tono, sin personas).
+!crates/platform/tests/data/*.mp4
 .superpowers/
 tools/
 resources/windows/onda-256.png

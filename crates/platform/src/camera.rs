@@ -138,7 +138,7 @@ pub fn connected(id: &str) -> bool {
 }
 
 /// Gestor de dispositivo de MF sobre la GPU compartida.
-fn device_manager() -> anyhow::Result<IMFDXGIDeviceManager> {
+pub(crate) fn device_manager() -> anyhow::Result<IMFDXGIDeviceManager> {
     let mut token = 0u32;
     let mut manager = None;
     // SAFETY: punteros de salida locales; el dispositivo es el compartido.
@@ -151,7 +151,7 @@ fn device_manager() -> anyhow::Result<IMFDXGIDeviceManager> {
 }
 
 /// Atributos del lector: con `manager`, todo en la GPU.
-fn reader_attributes(manager: Option<&IMFDXGIDeviceManager>) -> anyhow::Result<IMFAttributes> {
+pub(crate) fn reader_attributes(manager: Option<&IMFDXGIDeviceManager>) -> anyhow::Result<IMFAttributes> {
     let attrs = attributes(3)?;
     // SAFETY: valores simples y un puntero COM válido.
     unsafe {
@@ -213,7 +213,7 @@ fn configure(reader: &IMFSourceReader, want: (u32, u32, u32)) -> anyhow::Result<
 
 /// Pool para el formato de salida actual del lector: NV12 del tamaño del frame,
 /// BT.601 hasta 720 de ancho (SD) y BT.709 por encima; rango completo si lo dice.
-fn output_pool(reader: &IMFSourceReader) -> anyhow::Result<BufferPool> {
+pub(crate) fn output_pool(reader: &IMFSourceReader) -> anyhow::Result<BufferPool> {
     // SAFETY: llamadas COM sobre un lector válido.
     unsafe {
         let kind = reader.GetCurrentMediaType(VIDEO)?;
@@ -227,7 +227,7 @@ fn output_pool(reader: &IMFSourceReader) -> anyhow::Result<BufferPool> {
 }
 
 /// Copia el frame de `sample` a una textura de `pool`.
-fn copy_sample(sample: &IMFSample, pool: &BufferPool) -> anyhow::Result<PixelBuffer> {
+pub(crate) fn copy_sample(sample: &IMFSample, pool: &BufferPool) -> anyhow::Result<PixelBuffer> {
     let out = pool.next().context("sin texturas libres")?;
     let (w, h) = (pool.width, pool.height);
     // SAFETY: el búfer del frame se lee dentro de su tamaño y se suelta
