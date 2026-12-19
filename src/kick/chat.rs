@@ -348,7 +348,7 @@ mod tests {
     // --- Hilo lector ---
 
     use crate::kick::pusher::Endpoint;
-    use crate::kick::testing::{FakePusher, Step, established, event, subscribed};
+    use crate::kick::testing::{FakePusher, Step, established, subscribed};
     use std::time::{Duration, Instant};
 
     const ROOM: &str = "chatrooms.42.v2";
