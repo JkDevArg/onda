@@ -2,11 +2,13 @@
 //! Twitch y YouTube añaden aquí sus mensajes; el panel lateral los pinta.
 
 use super::main_view::MainView;
+use super::kick::Kick;
 use super::twitch::Twitch;
 use super::{AppIcon, palette};
 use crate::config::{ChatHighlight, ChatMessage, Platform, UiSettings};
 use crate::engine::Engine;
 use crate::i18n::tr;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
@@ -708,7 +710,15 @@ fn message_text(chat: &Chat, message: &Message, deleted: bool, muted: Hsla) -> A
 }
 
 /// Fila del chat. Un clic en cualquier punto del mensaje lo muestra en el directo (u otro lo quita).
-pub fn chat_line(chat: &Chat, line: &ChatLine, twitch: &Twitch, handle: WeakEntity<Chat>, cx: &App) -> AnyElement {
+/// Con `kick` (Kick conectado), los mensajes de Kick tienen menú de moderación con el clic derecho.
+pub fn chat_line(
+    chat: &Chat,
+    line: &ChatLine,
+    twitch: &Twitch,
+    kick: Option<WeakEntity<Kick>>,
+    handle: WeakEntity<Chat>,
+    cx: &App,
+) -> AnyElement {
     let on_stream = chat.on_stream == Some(line.key);
     let scale = chat.scale();
     let muted = cx.theme().muted_foreground;
@@ -728,6 +738,7 @@ pub fn chat_line(chat: &Chat, line: &ChatLine, twitch: &Twitch, handle: WeakEnti
     let can_show = !line.deleted && (paid.is_some() || !message.text.trim().is_empty());
     let row = h_flex()
         .id(("chat-line", key as usize))
+        .debug_selector(move || format!("chat-row-{key}"))
         .group("chat-line")
         .relative()
         .items_start()
@@ -777,9 +788,27 @@ pub fn chat_line(chat: &Chat, line: &ChatLine, twitch: &Twitch, handle: WeakEnti
                 })
                 .child(message_text(chat, message, line.deleted, muted)),
         );
-    if !can_show {
-        return row.into_any_element();
+    let moderation = kick
+        .filter(|_| message.platform == Platform::Kick && !line.deleted)
+        .map(|kick| (kick, message.id.clone(), message.author.clone(), message.name.clone()));
+    let row = if can_show { show_on_stream_toggle(row, key, on_stream, paid, muted, handle) } else { row };
+    match moderation {
+        Some((kick, id, author, name)) => row
+            .context_menu(move |menu, _, _| super::kick::moderation_menu(menu, kick.clone(), &id, &author, &name))
+            .into_any_element(),
+        None => row.into_any_element(),
     }
+}
+
+/// Lo que hace del mensaje un botón: el clic lo muestra en el directo y un icono lo indica.
+fn show_on_stream_toggle(
+    row: Stateful<Div>,
+    key: u64,
+    on_stream: bool,
+    paid: Option<&SuperChat>,
+    muted: Hsla,
+    handle: WeakEntity<Chat>,
+) -> Stateful<Div> {
     row.pr(px(22.))
         .cursor_pointer()
         .on_click(move |_, _, cx| {
@@ -807,7 +836,6 @@ pub fn chat_line(chat: &Chat, line: &ChatLine, twitch: &Twitch, handle: WeakEnti
                         }),
                 ),
         )
-        .into_any_element()
 }
 
 /// Aviso del moderador fijado sobre el chat. Un clic en cualquier punto lo descarta.

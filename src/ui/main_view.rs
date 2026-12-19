@@ -1576,7 +1576,7 @@ impl Shell {
         twitch.update(cx, |t, cx| t.start(twitch_account, handle, cx));
         youtube.update(cx, |y, cx| y.start(youtube_account, handle, cx));
         kick.update(cx, |k, cx| k.start(kick_account, handle, cx));
-        let chat_panel = cx.new(|cx| LivePanel::new(main.clone(), chat, twitch, youtube, window, cx));
+        let chat_panel = cx.new(|cx| LivePanel::new(main.clone(), chat, twitch, youtube, kick, window, cx));
         let show_chat = chat_panel_visible(&main, cx);
         let _subs = vec![
             cx.observe(&main, |this: &mut Self, main, cx| {

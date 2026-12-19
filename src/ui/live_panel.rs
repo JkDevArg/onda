@@ -1,13 +1,15 @@
 //! Panel lateral: el chat combinado
-//! de Twitch y YouTube y la información del stream de Twitch.
+//! de Twitch, YouTube y Kick y la información del stream de Twitch.
 
 use super::chat::{self, Chat};
+use super::kick::Kick;
 use super::main_view::MainView;
 use super::twitch::{Twitch, languages, lucide};
 use super::youtube::YouTube;
 use super::{AppIcon, palette};
 use crate::config::Platform;
 use crate::i18n::tr;
+use crate::kick::chat::Status as KickStatus;
 use crate::twitch::api;
 use crate::twitch::chat::ChatStatus;
 use crate::twitch::commands;
@@ -40,21 +42,37 @@ pub fn toggle_button(selected: bool) -> Button {
         .tooltip(tr("Panel de chat e información del stream", "Chat and stream info panel"))
 }
 
-/// A qué chats se envía lo que se escribe (si están los dos conectados).
+/// A qué chats se envía lo que se escribe (si hay más de uno conectado).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendTarget {
     All,
     Twitch,
     YouTube,
+    Kick,
 }
 
 impl SendTarget {
     fn label(self) -> &'static str {
         match self {
-            SendTarget::All => tr("Twitch y YouTube", "Twitch and YouTube"),
+            SendTarget::All => tr("Todos los chats", "All chats"),
             SendTarget::Twitch => tr("Sólo Twitch", "Twitch only"),
             SendTarget::YouTube => tr("Sólo YouTube", "YouTube only"),
+            SendTarget::Kick => tr("Sólo Kick", "Kick only"),
         }
+    }
+}
+
+/// Chats a los que se puede escribir (o a los que va el próximo mensaje).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Targets {
+    pub twitch: bool,
+    pub youtube: bool,
+    pub kick: bool,
+}
+
+impl Targets {
+    fn count(self) -> usize {
+        [self.twitch, self.youtube, self.kick].into_iter().filter(|on| *on).count()
     }
 }
 
@@ -78,6 +96,7 @@ pub struct LivePanel {
     chat: Entity<Chat>,
     twitch: Entity<Twitch>,
     youtube: Entity<YouTube>,
+    kick: Entity<Kick>,
     tab: usize,
     target: SendTarget,
     message: Entity<InputState>,
@@ -110,6 +129,7 @@ impl LivePanel {
         chat: Entity<Chat>,
         twitch: Entity<Twitch>,
         youtube: Entity<YouTube>,
+        kick: Entity<Kick>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -121,6 +141,7 @@ impl LivePanel {
         let _subs = vec![
             cx.observe(&chat, |_, _, cx| cx.notify()),
             cx.observe(&youtube, |_, _, cx| cx.notify()),
+            cx.observe(&kick, |_, _, cx| cx.notify()),
             cx.observe_in(&twitch, window, |this: &mut Self, twitch, window, cx| {
                 this.sync_form(&twitch, window, cx);
                 cx.notify();
@@ -150,6 +171,7 @@ impl LivePanel {
             chat,
             twitch: twitch.clone(),
             youtube,
+            kick,
             tab: 0,
             target: SendTarget::All,
             message,
@@ -206,22 +228,39 @@ impl LivePanel {
         }
     }
 
-    /// (Twitch, YouTube): chats conectados a los que se puede escribir.
-    fn available(&self, cx: &App) -> (bool, bool) {
+    /// Chats conectados a los que se puede escribir.
+    fn available(&self, cx: &App) -> Targets {
         let t = self.twitch.read(cx);
         let y = self.youtube.read(cx);
-        (t.user.is_some() && !t.expired, y.channel.is_some() && !y.expired)
+        Targets {
+            twitch: t.user.is_some() && !t.expired,
+            youtube: y.channel.is_some() && !y.expired,
+            kick: self.kick.read(cx).is_connected(),
+        }
     }
 
-    /// (Twitch, YouTube): a dónde va el próximo mensaje según el selector.
-    fn targets(&self, cx: &App) -> (bool, bool) {
-        let (twitch, youtube) = self.available(cx);
+    /// Destinos que ofrece el selector: «Todos» y cada chat conectado.
+    fn options(&self, cx: &App) -> Vec<SendTarget> {
+        let a = self.available(cx);
+        let mut options = vec![SendTarget::All];
+        options.extend(
+            [(a.twitch, SendTarget::Twitch), (a.youtube, SendTarget::YouTube), (a.kick, SendTarget::Kick)]
+                .into_iter()
+                .filter_map(|(on, target)| on.then_some(target)),
+        );
+        options
+    }
+
+    /// A dónde va el próximo mensaje según el selector.
+    fn targets(&self, cx: &App) -> Targets {
+        let a = self.available(cx);
+        let only = Targets::default();
         match self.target {
-            SendTarget::All => (twitch, youtube),
-            SendTarget::Twitch if twitch => (true, false),
-            SendTarget::YouTube if youtube => (false, true),
-            // El elegido ya no está conectado: se usa el que quede.
-            _ => (twitch, youtube),
+            SendTarget::Twitch if a.twitch => Targets { twitch: true, ..only },
+            SendTarget::YouTube if a.youtube => Targets { youtube: true, ..only },
+            SendTarget::Kick if a.kick => Targets { kick: true, ..only },
+            // «Todos», o el elegido ya no está conectado: los que queden.
+            _ => a,
         }
     }
 
@@ -230,19 +269,37 @@ impl LivePanel {
         if text.trim().is_empty() {
             return;
         }
-        let (to_twitch, to_youtube) = self.targets(cx);
-        let command = text.trim_start().starts_with('/');
+        let to = self.targets(cx);
+        let error = |this: &mut Self, text: &str, cx: &mut Context<Self>| {
+            this.chat.update(cx, |c, cx| c.push(chat::Line::Error(text.into()), cx));
+        };
+        if to.count() == 0 {
+            error(self, tr("Conecta Twitch, YouTube o Kick para escribir en el chat", "Connect Twitch, YouTube or Kick to write in the chat"), cx);
+            return;
+        }
         let mut sent = false;
-        if to_twitch {
-            sent |= self.twitch.update(cx, |t, cx| t.send_chat(&text, cx));
-        } else if command {
-            self.chat.update(cx, |c, cx| c.push(chat::Line::Error(tr("Los comandos sólo funcionan en el chat de Twitch", "Commands only work in the Twitch chat").into()), cx));
-        }
-        if to_youtube && !command {
-            sent |= self.youtube.update(cx, |y, cx| y.send_message(&text, cx));
-        }
-        if !to_twitch && !to_youtube {
-            self.chat.update(cx, |c, cx| c.push(chat::Line::Error(tr("Conecta Twitch o YouTube para escribir en el chat", "Connect Twitch or YouTube to write in the chat").into()), cx));
+        if text.trim_start().starts_with('/') {
+            // Un comando va a un solo chat: Twitch si está incluido; Kick si se
+            // eligió (o es el único). Nunca a los dos.
+            if to.twitch {
+                sent = self.twitch.update(cx, |t, cx| t.send_chat(&text, cx));
+            } else if to.kick && to.count() == 1 {
+                sent = self.kick.update(cx, |k, cx| k.send_chat(&text, cx));
+            } else if self.available(cx).kick {
+                error(self, tr("Los comandos sólo funcionan en el chat de Twitch o eligiendo Kick", "Commands only work in the Twitch chat or choosing Kick"), cx);
+            } else {
+                error(self, tr("Los comandos sólo funcionan en el chat de Twitch", "Commands only work in the Twitch chat"), cx);
+            }
+        } else {
+            if to.twitch {
+                sent |= self.twitch.update(cx, |t, cx| t.send_chat(&text, cx));
+            }
+            if to.youtube {
+                sent |= self.youtube.update(cx, |y, cx| y.send_message(&text, cx));
+            }
+            if to.kick {
+                sent |= self.kick.update(cx, |k, cx| k.send_chat(&text, cx));
+            }
         }
         if sent {
             self.message.update(cx, |s, cx| s.set_value("", window, cx));
@@ -370,6 +427,25 @@ impl LivePanel {
                 YtStatus::Error(error) => statuses.push((Platform::YouTube, error.clone(), palette::warn())),
             }
         }
+        let k = self.kick.read(cx);
+        if k.expired && k.channel.is_some() {
+            statuses.push((Platform::Kick, session_expired().into(), palette::warn()));
+        } else if let Some(error) = &k.room_error {
+            statuses.push((Platform::Kick, error.clone(), palette::warn()));
+        } else if k.reading() {
+            // Sin el lector en marcha su estado no significa nada.
+            match &k.status {
+                KickStatus::Connected => {}
+                KickStatus::Connecting => {
+                    statuses.push((Platform::Kick, tr("Conectando al chat de Kick…", "Connecting to the Kick chat…").into(), muted))
+                }
+                KickStatus::Disconnected(error) => statuses.push((
+                    Platform::Kick,
+                    trf!("Chat de Kick desconectado, reintentando… ({error})", "Kick chat disconnected, retrying… ({error})"),
+                    palette::warn(),
+                )),
+            }
+        }
         statuses
     }
 
@@ -388,17 +464,20 @@ impl LivePanel {
             .collect();
         let rows = alert_rows.clone();
         let scroller_state = c.scroller.clone();
-        let (twitch_ok, youtube_ok) = self.available(cx);
-        let writable = (twitch_ok && self.twitch.read(cx).chat_status == ChatStatus::Connected)
-            || (youtube_ok && self.youtube.read(cx).is_live());
-        let (weak_chat, weak_twitch) = (self.chat.downgrade(), self.twitch.downgrade());
+        let available = self.available(cx);
+        // Escribir en Kick no depende de su lectura.
+        let writable = (available.twitch && self.twitch.read(cx).chat_status == ChatStatus::Connected)
+            || (available.youtube && self.youtube.read(cx).is_live())
+            || available.kick;
+        let (weak_chat, weak_twitch, weak_kick) = (self.chat.downgrade(), self.twitch.downgrade(), self.kick.downgrade());
         let scroller = MessageScroller::new("live-chat", scroller_state, move |ix, _, cx| {
             let (Some(chat), Some(twitch)) = (weak_chat.upgrade(), weak_twitch.upgrade()) else {
                 return div().into_any_element();
             };
             let c = chat.read(cx);
             let Some(line) = c.lines().get(ix) else { return div().into_any_element() };
-            let row = chat::chat_line(c, line, twitch.read(cx), chat.downgrade(), cx);
+            let kick = weak_kick.upgrade().filter(|k| k.read(cx).is_connected()).map(|k| k.downgrade());
+            let row = chat::chat_line(c, line, twitch.read(cx), kick, chat.downgrade(), cx);
             let key = line.key;
             if !c.alerts().iter().any(|(alert, _)| *alert == key) {
                 return row;
@@ -531,19 +610,21 @@ impl LivePanel {
             )
     }
 
-    /// Selector de destino del mensaje, sólo con Twitch y YouTube conectados a la vez.
+    /// Selector de destino del mensaje, sólo con dos chats o más conectados.
     fn target_selector(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (twitch, youtube) = self.available(cx);
-        if !(twitch && youtube) {
+        let options = self.options(cx);
+        if options.len() < 3 {
             return None;
         }
         let muted = cx.theme().muted_foreground;
+        let to = self.targets(cx);
         let logos = h_flex()
             .gap_0p5()
-            .when(self.target != SendTarget::YouTube, |el| el.child(super::platform_logo_sized(Platform::Twitch, 14., muted)))
-            .when(self.target != SendTarget::Twitch, |el| el.child(super::platform_logo_sized(Platform::YouTube, 14., muted)));
+            .when(to.twitch, |el| el.child(super::platform_logo_sized(Platform::Twitch, 14., muted)))
+            .when(to.youtube, |el| el.child(super::platform_logo_sized(Platform::YouTube, 14., muted)))
+            .when(to.kick, |el| el.child(super::platform_logo_sized(Platform::Kick, 14., muted)));
         let weak = cx.entity().downgrade();
-        let current = self.target;
+        let current = if options.contains(&self.target) { self.target } else { SendTarget::All };
         Some(
             Button::new("chat-target")
                 .ghost()
@@ -551,7 +632,7 @@ impl LivePanel {
                 .child(logos)
                 .tooltip(trf!("Enviar a: {}", "Send to: {}", current.label()))
                 .dropdown_menu(move |mut menu, _, _| {
-                    for target in [SendTarget::All, SendTarget::Twitch, SendTarget::YouTube] {
+                    for target in options.iter().copied() {
                         let weak = weak.clone();
                         menu = menu.item(PopupMenuItem::new(target.label()).checked(target == current).on_click(move |_, _, cx| {
                             weak.update(cx, |this, cx| {
@@ -879,6 +960,9 @@ impl Render for LivePanel {
         let twitch_dot = dot(t.chat_status == ChatStatus::Connected, t.expired);
         let y = self.youtube.read(cx);
         let youtube_dot = dot(y.is_live(), y.expired);
+        let k = self.kick.read(cx);
+        let kick_on = k.channel.is_some();
+        let kick_dot = dot(k.is_connected() && (!k.reading() || k.status == KickStatus::Connected), k.expired);
         let platform = |platform: Platform, color: Hsla| {
             h_flex()
                 .gap_1()
@@ -896,6 +980,7 @@ impl Render for LivePanel {
             .child(div().flex_1().min_w_0().text_sm().font_semibold().child("Chat"))
             .when(twitch_on, |el| el.child(platform(Platform::Twitch, twitch_dot)))
             .when(youtube_on, |el| el.child(platform(Platform::YouTube, youtube_dot)))
+            .when(kick_on, |el| el.child(platform(Platform::Kick, kick_dot)))
             .child(
                 Button::new("chat-panel-close")
                     .ghost()
@@ -1304,7 +1389,7 @@ mod tests {
             assert!(feed.iter().all(|m| m.content.key != deleted) && feed.is_sorted_by_key(|m| m.content.key));
         });
         // Los dos conectados: aparece el selector de destino.
-        assert!(panel.read_with(cx, |p, cx| p.available(cx) == (true, true)));
+        assert!(panel.read_with(cx, |p, cx| p.available(cx) == Targets { twitch: true, youtube: true, kick: false }));
 
         // Mostrar un mensaje en el directo añade la fuente «Chat individual» a la escena.
         let key = chat.read_with(cx, |c, _| c.lines()[1].key);
@@ -1390,5 +1475,275 @@ mod tests {
         main.update(cx, |m, cx| m.toggle_chat_panel(cx));
         cx.update_window(handle, |_, window, cx| frame(window, cx)).unwrap();
         assert!(shell.read_with(cx, |s, _| s.chat_panel().is_none()));
+    }
+
+    // --- Kick ---
+
+    use crate::kick::chat::Status as KickStatus;
+    use crate::kick::testing::FakeHttp;
+    use crate::ui::kick::Kick;
+    use std::time::Instant;
+
+    struct KickSetup {
+        handle: AnyWindowHandle,
+        main: Entity<MainView>,
+        panel: Entity<LivePanel>,
+        twitch: Entity<Twitch>,
+        kick: Entity<Kick>,
+        chat: Entity<Chat>,
+    }
+
+    /// Ventana con el panel; Twitch y YouTube quedan caducados (sin Client ID en
+    /// los tests) y Kick sin sesión hasta que el test la cree.
+    fn open_for_kick(cx: &mut TestAppContext) -> KickSetup {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let config = config_with_accounts();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(1320.), px(860.)),
+            })),
+            ..WindowOptions::default()
+        };
+        let (handle, shell) = cx
+            .update(|cx| gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(config, window, cx))))
+            .expect("open window");
+        cx.update_window(handle.into(), |_, window, cx| frame(window, cx)).unwrap();
+        let (main, panel) = shell.read_with(cx, |s, _| (s.main().clone(), s.chat_panel().cloned()));
+        let panel = panel.expect("el panel se muestra con cuentas guardadas");
+        let (twitch, kick, chat) = main.read_with(cx, |m, _| (m.twitch.clone(), m.kick.clone(), m.chat.clone()));
+        KickSetup { handle, main, panel, twitch, kick, chat }
+    }
+
+    fn wait_for(cx: &mut TestAppContext, cond: impl Fn(&mut TestAppContext) -> bool) {
+        cx.executor().allow_parking();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if cond(cx) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "no se cumplió a tiempo");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Deja que terminen las peticiones en curso (para comprobar que no hubo ninguna).
+    fn settle(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        for _ in 0..10 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn write_and_send(s: &KickSetup, text: &str, cx: &mut TestAppContext) {
+        let panel = s.panel.clone();
+        let text = text.to_string();
+        cx.update_window(s.handle.into(), |_, window, cx| {
+            panel.update(cx, |p, cx| {
+                p.message.update(cx, |m, cx| m.set_value(text.clone(), window, cx));
+                p.send(window, cx);
+            })
+        })
+        .unwrap();
+    }
+
+    fn kick_line(id: &str, author: &str, name: &str) -> Line {
+        Line::Message(chat::Message {
+            platform: Platform::Kick,
+            id: id.into(),
+            author: author.into(),
+            name: name.into(),
+            color: None,
+            text: format!("hola desde {name}"),
+            action: false,
+            badges: Vec::new(),
+            label: None,
+            super_chat: None,
+            emotes: Vec::new(),
+            avatar: None,
+        })
+    }
+
+    #[gpui_kit::test]
+    fn kick_is_a_send_target_when_connected(cx: &mut TestAppContext) {
+        let s = open_for_kick(cx);
+        s.twitch.update(cx, |t, cx| t.fake_session(cx));
+        assert!(!s.panel.read_with(cx, |p, cx| p.options(cx).contains(&SendTarget::Kick)), "sin Kick no se ofrece");
+        s.kick.update(cx, |k, cx| k.fake_session(None, cx));
+        let options = s.panel.read_with(cx, |p, cx| p.options(cx));
+        assert_eq!(options, [SendTarget::All, SendTarget::Twitch, SendTarget::Kick]);
+        assert_eq!(SendTarget::Kick.label(), "Sólo Kick");
+        assert_eq!(SendTarget::All.label(), "Todos los chats");
+        s.main.update(cx, |m, _| m.engine.shutdown());
+    }
+
+    #[gpui_kit::test]
+    fn a_normal_message_to_all_reaches_kick(cx: &mut TestAppContext) {
+        let server = FakeHttp::start(vec![(200, "{}".into())]);
+        let s = open_for_kick(cx);
+        s.kick.update(cx, |k, cx| k.fake_session(Some(server.base()), cx));
+        assert!(s.panel.read_with(cx, |p, cx| p.targets(cx) == Targets { twitch: false, youtube: false, kick: true }));
+        write_and_send(&s, "hola", cx);
+        wait_for(cx, |_| !server.requests().is_empty());
+        let req = &server.requests()[0];
+        assert_eq!((req.method.as_str(), req.path.as_str()), ("POST", "/public/v1/chat"));
+        let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+        assert_eq!(body["content"].as_str(), Some("hola"));
+        s.main.update(cx, |m, _| m.engine.shutdown());
+    }
+
+    #[gpui_kit::test]
+    fn commands_to_all_never_reach_kick(cx: &mut TestAppContext) {
+        let server = FakeHttp::start(vec![]);
+        let s = open_for_kick(cx);
+        s.twitch.update(cx, |t, cx| t.fake_session(cx));
+        s.kick.update(cx, |k, cx| k.fake_session(Some(server.base()), cx));
+        write_and_send(&s, "/ban ana_prueba", cx);
+        settle(cx);
+        assert!(server.requests().is_empty(), "{:?}", server.requests().iter().map(|r| &r.path).collect::<Vec<_>>());
+        s.main.update(cx, |m, _| m.engine.shutdown());
+    }
+
+    fn last_error(s: &KickSetup, cx: &mut TestAppContext) -> String {
+        s.chat.read_with(cx, |c, _| match &c.lines().back().unwrap().line {
+            Line::Error(e) => e.clone(),
+            _ => String::new(),
+        })
+    }
+
+    #[gpui_kit::test]
+    fn commands_without_twitch_go_to_kick_only_when_chosen(cx: &mut TestAppContext) {
+        let server = FakeHttp::start(vec![(200, "{}".into())]);
+        let s = open_for_kick(cx);
+        let youtube = s.main.read_with(cx, |m, _| m.youtube.clone());
+        youtube.update(cx, |y, cx| y.fake_session(cx));
+        s.kick.update(cx, |k, cx| k.fake_session(Some(server.base()), cx));
+        s.chat.update(cx, |c, cx| c.push(kick_line("k-1", "1001", "Ana_Prueba"), cx));
+        write_and_send(&s, "/ban ana_prueba", cx);
+        assert_eq!(last_error(&s, cx), "Los comandos sólo funcionan en el chat de Twitch o eligiendo Kick");
+        settle(cx);
+        assert!(server.requests().is_empty());
+        s.panel.update(cx, |p, _| p.target = SendTarget::Kick);
+        write_and_send(&s, "/ban ana_prueba", cx);
+        wait_for(cx, |_| !server.requests().is_empty());
+        assert_eq!(server.requests()[0].path, "/public/v1/moderation/bans");
+        s.main.update(cx, |m, _| m.engine.shutdown());
+    }
+
+    #[gpui_kit::test]
+    fn with_nothing_connected_the_panel_says_what_to_connect(cx: &mut TestAppContext) {
+        let s = open_for_kick(cx);
+        write_and_send(&s, "hola", cx);
+        assert_eq!(last_error(&s, cx), "Conecta Twitch, YouTube o Kick para escribir en el chat");
+        s.main.update(cx, |m, _| m.engine.shutdown());
+    }
+
+    #[gpui_kit::test]
+    fn kick_status_shows_in_the_panel(cx: &mut TestAppContext) {
+        let s = open_for_kick(cx);
+        s.kick.update(cx, |k, cx| k.fake_session(None, cx));
+        let kick_statuses = |cx: &mut TestAppContext| -> Vec<String> {
+            s.panel.read_with(cx, |p, cx| {
+                p.chat_statuses(cx).into_iter().filter(|(pl, _, _)| *pl == Platform::Kick).map(|(_, t, _)| t).collect()
+            })
+        };
+        assert!(kick_statuses(cx).is_empty(), "sin lector no hay estado de lectura");
+        s.kick.update(cx, |k, cx| k.fake_reader(KickStatus::Disconnected("cerrado".into()), cx));
+        assert_eq!(kick_statuses(cx), ["Chat de Kick desconectado, reintentando… (cerrado)"]);
+        s.kick.update(cx, |k, cx| k.fake_reader(KickStatus::Connecting, cx));
+        assert_eq!(kick_statuses(cx), ["Conectando al chat de Kick…"]);
+        s.kick.update(cx, |k, cx| k.fake_reader(KickStatus::Connected, cx));
+        assert!(kick_statuses(cx).is_empty());
+        s.kick.update(cx, |k, _| k.room_error = Some("pega el id de la sala en Ajustes".into()));
+        assert_eq!(kick_statuses(cx), ["pega el id de la sala en Ajustes"]);
+        s.kick.update(cx, |k, _| k.expired = true);
+        assert_eq!(kick_statuses(cx), [session_expired()]);
+        s.main.update(cx, |m, _| m.engine.shutdown());
+    }
+
+    /// Clic derecho sobre la fila (`key`) y vuelta con el contexto visual.
+    fn right_click_row(handle: AnyWindowHandle, key: u64, cx: &mut TestAppContext) -> VisualTestContext {
+        cx.update_window(handle.into(), |_, window, cx| frame(window, cx)).unwrap();
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        let selector: &'static str = Box::leak(format!("chat-row-{key}").into_boxed_str());
+        let row = vcx.debug_bounds(selector).expect("fila del chat");
+        vcx.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+        vcx.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::default());
+        vcx.run_until_parked();
+        vcx
+    }
+
+    #[gpui_kit::test]
+    #[cfg_attr(not(debug_assertions), ignore = "los selectores de depuración sólo existen en debug")]
+    fn only_kick_messages_have_a_moderation_menu(cx: &mut TestAppContext) {
+        let s = open_for_kick(cx);
+        s.kick.update(cx, |k, cx| k.fake_session(None, cx));
+        s.chat.update(cx, |c, cx| {
+            c.push(kick_line("k-1", "1001", "Ana_Prueba"), cx);
+            c.push(Line::Message(chat::Message { platform: Platform::Twitch, id: "t-1".into(), author: "beto".into(), ..match kick_line("x", "x", "Beto_Prueba") { Line::Message(m) => m, _ => unreachable!() } }), cx);
+        });
+        let keys: Vec<u64> = s.chat.read_with(cx, |c, _| c.lines().iter().rev().take(2).map(|l| l.key).collect());
+        let (twitch_key, kick_key) = (keys[0], keys[1]);
+        let mut vcx = right_click_row(s.handle, twitch_key, cx);
+        assert!(vcx.debug_bounds("kick-menu-delete").is_none(), "Twitch no tiene el menú de Kick");
+        drop(vcx);
+        let mut vcx = right_click_row(s.handle, kick_key, cx);
+        assert!(vcx.debug_bounds("kick-menu-delete").is_some(), "Kick sí");
+        assert!(vcx.debug_bounds("kick-menu-timeout").is_some());
+        assert!(vcx.debug_bounds("kick-menu-ban").is_some());
+        drop(vcx);
+        s.main.update(cx, |m, _| m.engine.shutdown());
+    }
+
+    #[gpui_kit::test]
+    #[cfg_attr(not(debug_assertions), ignore = "los selectores de depuración sólo existen en debug")]
+    fn ban_asks_for_confirmation(cx: &mut TestAppContext) {
+        let server = FakeHttp::start(vec![(200, "{}".into())]);
+        let s = open_for_kick(cx);
+        s.kick.update(cx, |k, cx| k.fake_session(Some(server.base()), cx));
+        s.chat.update(cx, |c, cx| c.push(kick_line("k-1", "1001", "Ana_Prueba"), cx));
+        let key = s.chat.read_with(cx, |c, _| c.lines().back().unwrap().key);
+        let open_ban = |cx: &mut TestAppContext| {
+            let mut vcx = right_click_row(s.handle, key, cx);
+            let ban = vcx.debug_bounds("kick-menu-ban").expect("entrada «Banear»");
+            vcx.simulate_click(ban.center(), Modifiers::default());
+            vcx.run_until_parked();
+            vcx
+        };
+        let has_dialog = |cx: &mut TestAppContext| cx.update_window(s.handle.into(), |_, w, cx| w.has_active_dialog(cx)).unwrap();
+        // «Banear» del menú sólo abre el diálogo.
+        drop(open_ban(cx));
+        assert!(has_dialog(cx));
+        settle(cx);
+        assert!(server.requests().is_empty());
+        // «Cancelar» lo cierra sin petición.
+        cx.update_window(s.handle.into(), |_, w, cx| frame(w, cx)).unwrap();
+        let mut vcx = VisualTestContext::from_window(s.handle.into(), cx);
+        let cancel = vcx.debug_bounds("kick-ban-cancel").expect("botón Cancelar");
+        vcx.simulate_click(cancel.center(), Modifiers::default());
+        vcx.run_until_parked();
+        drop(vcx);
+        assert!(!has_dialog(cx));
+        settle(cx);
+        assert!(server.requests().is_empty());
+        // «Banear» del diálogo banea al autor.
+        drop(open_ban(cx));
+        cx.update_window(s.handle.into(), |_, w, cx| frame(w, cx)).unwrap();
+        let mut vcx = VisualTestContext::from_window(s.handle.into(), cx);
+        let ok = vcx.debug_bounds("kick-ban-ok").expect("botón Banear");
+        vcx.simulate_click(ok.center(), Modifiers::default());
+        drop(vcx);
+        wait_for(cx, |_| !server.requests().is_empty());
+        let req = &server.requests()[0];
+        assert_eq!((req.method.as_str(), req.path.as_str()), ("POST", "/public/v1/moderation/bans"));
+        let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+        assert_eq!(body["user_id"].as_u64(), Some(1001));
+        assert!(!has_dialog(cx));
+        s.main.update(cx, |m, _| m.engine.shutdown());
     }
 }

@@ -10,6 +10,8 @@ use crate::kick::api::{self, Channel, Client};
 use crate::kick::chat::{self as kick_chat, ChatHandle, Event, Message as KickMessage, Status};
 use crate::kick::commands::{Action, to_action};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -368,6 +370,14 @@ impl Kick {
         cx.notify();
     }
 
+    /// Lector ficticio con `status`, para los tests del panel.
+    #[cfg(test)]
+    pub fn fake_reader(&mut self, status: Status, cx: &mut Context<Self>) {
+        self.reader = Some(ChatHandle::idle());
+        self.status = status;
+        cx.notify();
+    }
+
     // ----- escribir y moderar -----
 
     /// Envía `text` al chat, o lo ejecuta si es un comando de moderación.
@@ -630,6 +640,48 @@ fn missing_client() -> &'static str {
 }
 
 /// Bloque de Kick en Ajustes → Emisión.
+/// Menú del clic derecho sobre un mensaje de Kick.
+pub fn moderation_menu(menu: PopupMenu, kick: WeakEntity<Kick>, id: &str, author: &str, name: &str) -> PopupMenu {
+    let item = |selector: &'static str, label: &'static str| {
+        PopupMenuItem::element(move |_, _| div().debug_selector(move || selector.into()).child(label))
+    };
+    let (k1, k2, k3) = (kick.clone(), kick.clone(), kick);
+    let (id, a1, a2, name) = (id.to_string(), author.to_string(), author.to_string(), name.to_string());
+    menu.item(item("kick-menu-delete", tr("Borrar mensaje", "Delete message")).on_click(move |_, _, cx| {
+        k1.update(cx, |k, cx| k.delete_message(id.clone(), cx)).ok();
+    }))
+    .item(item("kick-menu-timeout", tr("Timeout 10 min", "Timeout 10 min")).on_click(move |_, _, cx| {
+        k2.update(cx, |k, cx| k.timeout(a1.clone(), 10, cx)).ok();
+    }))
+    .item(item("kick-menu-ban", tr("Banear", "Ban")).on_click(move |_, window, cx| {
+        confirm_ban(k3.clone(), a2.clone(), name.clone(), window, cx);
+    }))
+}
+
+/// Pide confirmación antes de banear: sólo «Banear» llama a la API.
+fn confirm_ban(kick: WeakEntity<Kick>, user_id: String, name: String, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, _, _| {
+        let (kick, user_id) = (kick.clone(), user_id.clone());
+        dialog
+            .title(tr("Banear", "Ban"))
+            .w(px(420.))
+            .child(trf!("¿Banear a {name} del chat de Kick?", "Ban {name} from the Kick chat?"))
+            .footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().trigger(|b: Button| {
+                        b.label(tr("Cancelar", "Cancel")).debug_selector(|| "kick-ban-cancel".into())
+                    }))
+                    .child(DialogAction::new().child(
+                        Button::new("kick-ban-ok").danger().label(tr("Banear", "Ban")).debug_selector(|| "kick-ban-ok".into()),
+                    )),
+            )
+            .on_ok(move |_, _, cx| {
+                kick.update(cx, |k, cx| k.ban(user_id.clone(), cx)).ok();
+                true
+            })
+    });
+}
+
 pub fn settings_block(kick: &Entity<Kick>, main: &Entity<MainView>, cx: &App) -> AnyElement {
     let k = kick.read(cx);
     let theme = cx.theme();

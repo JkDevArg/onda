@@ -163,6 +163,8 @@ impl Drop for ChatHandle {
 }
 
 /// Lee el chat de la sala en un hilo propio y manda los eventos por `events`.
+// En los tests de interfaz no hay lector real (ver `ChatHandle::idle`).
+#[cfg_attr(test, allow(dead_code))]
 pub fn connect(chatroom_id: u64, events: async_channel::Sender<Event>) -> ChatHandle {
     connect_to(Endpoint::kick(), chatroom_id, events, Timings::default())
 }
