@@ -1,7 +1,8 @@
 /// Ajustes que se incrustan al compilar (los leen `option_env!`). No van en el
 /// código: cada build usa los suyos, del entorno o de `.env.local` (ignorado por git).
-const BUILD_SETTINGS: [&str; 3] =
-    ["ONDA_TWITCH_CLIENT_ID", "ONDA_YOUTUBE_CLIENT_ID", "ONDA_YOUTUBE_CLIENT_SECRET"];
+/// El secreto de Kick no está a propósito: sólo se lee al ejecutar.
+const BUILD_SETTINGS: [&str; 4] =
+    ["ONDA_TWITCH_CLIENT_ID", "ONDA_YOUTUBE_CLIENT_ID", "ONDA_YOUTUBE_CLIENT_SECRET", "ONDA_KICK_CLIENT_ID"];
 
 fn main() {
     let root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());

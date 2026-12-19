@@ -1654,6 +1654,13 @@ pub struct Config {
     pub youtube: Option<YouTubeAccount>,
     /// Cliente OAuth de Google con el que se inicia sesión en YouTube.
     pub youtube_client: YouTubeClient,
+    /// App de Kick Developer con la que se inicia sesión en Kick.
+    pub kick_client: KickClient,
+    /// Canal de Kick conectado con «Conectar Kick».
+    pub kick: Option<KickAccount>,
+    /// Id de la sala del chat de Kick pegado a mano en Ajustes (si Kick bloquea
+    /// la consulta automática). Manda sobre el que se averigua solo.
+    pub kick_chatroom_override: Option<u64>,
     /// Botones extra del ratón asignados en Ajustes → Ratón. Funcionan aunque
     /// la app esté en segundo plano (con el permiso de Accesibilidad).
     pub mouse_buttons: Vec<MouseBinding>,
@@ -1692,6 +1699,26 @@ pub enum MouseAction {
 pub struct YouTubeClient {
     pub id: String,
     pub secret: String,
+}
+
+/// App de Kick Developer pegada en Ajustes → Emisión. Kick exige el secreto
+/// también en apps de escritorio; nunca se incrusta al compilar.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KickClient {
+    pub id: String,
+    pub secret: String,
+}
+
+/// Sesión de Kick (OAuth 2.1 con PKCE). Se guarda con permisos 600, como el resto.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KickAccount {
+    pub user_id: u64,
+    pub slug: String,
+    /// Sala del chat averiguada al conectar (`None` si Kick bloqueó la consulta).
+    pub chatroom_id: Option<u64>,
+    pub access_token: String,
+    pub refresh_token: String,
 }
 
 /// Sesión de YouTube (OAuth de Google). Se guarda con permisos 600, como el resto.
@@ -1764,6 +1791,9 @@ impl Default for Config {
             twitch: None,
             youtube: None,
             youtube_client: YouTubeClient::default(),
+            kick_client: KickClient::default(),
+            kick: None,
+            kick_chatroom_override: None,
             mouse_buttons: Vec::new(),
             hide_notifications: true,
         }
@@ -2416,6 +2446,31 @@ mod canvas_tests {
         assert_eq!(config.transition, TransitionSettings::default());
         assert!(!config.vertical.enabled && config.output.dynamic_bitrate);
         assert!(config.hide_notifications, "los avisos se ocultan por defecto, también en configuraciones de antes");
+    }
+
+    #[test]
+    fn kick_settings_round_trip() {
+        let config = Config {
+            kick_client: KickClient { id: "id".into(), secret: "s".into() },
+            kick: Some(KickAccount {
+                user_id: 7,
+                slug: "canal".into(),
+                chatroom_id: Some(99),
+                access_token: "a".into(),
+                refresh_token: "r".into(),
+            }),
+            kick_chatroom_override: Some(5),
+            ..Config::default()
+        };
+        let back: Config = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(back.kick_client, config.kick_client);
+        assert_eq!(back.kick, config.kick);
+        assert_eq!(back.kick_chatroom_override, Some(5));
+
+        let old: Config = serde_json::from_str(r#"{"youtube":null}"#).unwrap();
+        assert_eq!(old.kick, None);
+        assert_eq!(old.kick_chatroom_override, None);
+        assert_eq!(old.kick_client, KickClient::default());
     }
 
     #[test]

@@ -17,6 +17,7 @@ mod obs_import;
 mod selftest;
 mod twitch;
 mod youtube;
+mod kick;
 mod ui;
 
 fn main() {
