@@ -134,7 +134,9 @@ impl FakePusher {
                 sock.set_read_timeout(Some(Duration::from_secs(5))).ok();
                 let Ok(mut ws) = tungstenite::accept(sock) else { continue };
                 count.fetch_add(1, Ordering::SeqCst);
-                run_script(&mut ws, steps, &got);
+                // Cada guion en su hilo: uno que espera no impide aceptar el siguiente.
+                let got = got.clone();
+                std::thread::spawn(move || run_script(&mut ws, steps, &got));
             }
         });
         FakePusher { port, received, connections }
