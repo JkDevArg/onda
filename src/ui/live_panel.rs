@@ -279,18 +279,27 @@ impl LivePanel {
         }
         let mut sent = false;
         if text.trim_start().starts_with('/') {
-            // Un comando va a un solo chat: Twitch si está incluido; Kick si se
-            // eligió (o es el único). Nunca a los dos.
-            if to.twitch {
-                sent = self.twitch.update(cx, |t, cx| t.send_chat(&text, cx));
-            } else if to.kick && to.count() == 1 {
+            // Un comando va a un solo chat: Kick si se eligió (o, con «Todos», si es
+            // el único y no hay cuenta de Twitch); si no, Twitch. Nunca cae en Kick
+            // porque Twitch caducó: no se banea a ciegas a alguien con el mismo nombre.
+            let twitch_account = self.twitch.read(cx).user.is_some();
+            let only_kick = to.kick && to.count() == 1;
+            let to_kick = only_kick && (self.target == SendTarget::Kick || (self.target == SendTarget::All && !twitch_account));
+            if to_kick {
                 sent = self.kick.update(cx, |k, cx| k.send_chat(&text, cx));
+            } else if to.twitch && self.target != SendTarget::Kick {
+                sent = self.twitch.update(cx, |t, cx| t.send_chat(&text, cx));
             } else if self.available(cx).kick {
                 error(self, tr("Los comandos sólo funcionan en el chat de Twitch o eligiendo Kick", "Commands only work in the Twitch chat or choosing Kick"), cx);
             } else {
                 error(self, tr("Los comandos sólo funcionan en el chat de Twitch", "Commands only work in the Twitch chat"), cx);
             }
         } else {
+            // El límite de Kick se comprueba antes de enviar a nadie: o va a todos o a ninguno.
+            if to.kick && let Err(e) = crate::kick::api::check_length(text.trim()) {
+                error(self, &format!("Kick · {e}"), cx);
+                return;
+            }
             if to.twitch {
                 sent |= self.twitch.update(cx, |t, cx| t.send_chat(&text, cx));
             }
@@ -1632,6 +1641,53 @@ mod tests {
         write_and_send(&s, "/ban ana_prueba", cx);
         wait_for(cx, |_| !server.requests().is_empty());
         assert_eq!(server.requests()[0].path, "/public/v1/moderation/bans");
+        s.main.update(cx, |m, _| m.engine.shutdown());
+    }
+
+    /// Twitch caduca en pleno directo con Kick conectado: un `/ban` pensado para
+    /// Twitch no puede banear en Kick a alguien con el mismo nombre.
+    #[gpui_kit::test]
+    fn a_twitch_command_never_falls_back_to_kick(cx: &mut TestAppContext) {
+        let server = FakeHttp::start(vec![(200, "{}".into())]);
+        let s = open_for_kick(cx);
+        // Twitch queda con la cuenta guardada pero caducada (sin Client ID en los tests).
+        assert!(s.twitch.read_with(cx, |t, _| t.expired && t.user.is_some()));
+        s.kick.update(cx, |k, cx| k.fake_session(Some(server.base()), cx));
+        s.chat.update(cx, |c, cx| c.push(kick_line("k-1", "1001", "Ana_Prueba"), cx));
+        for target in [SendTarget::Twitch, SendTarget::All] {
+            s.panel.update(cx, |p, _| p.target = target);
+            write_and_send(&s, "/ban ana_prueba", cx);
+            assert_eq!(last_error(&s, cx), "Los comandos sólo funcionan en el chat de Twitch o eligiendo Kick", "{target:?}");
+        }
+        settle(cx);
+        assert!(server.requests().is_empty(), "nada se banea en Kick");
+        // Sin cuenta de Twitch, «Todos» con sólo Kick es Kick: el comando va a Kick.
+        s.twitch.update(cx, |t, _| t.user = None);
+        s.panel.update(cx, |p, _| p.target = SendTarget::All);
+        write_and_send(&s, "/ban ana_prueba", cx);
+        wait_for(cx, |_| !server.requests().is_empty());
+        assert_eq!(server.requests()[0].path, "/public/v1/moderation/bans");
+        s.main.update(cx, |m, _| m.engine.shutdown());
+    }
+
+    /// Un mensaje demasiado largo para Kick no se envía a ningún chat y se queda en el campo.
+    #[gpui_kit::test]
+    fn a_too_long_message_to_all_stays_in_the_field(cx: &mut TestAppContext) {
+        let server = FakeHttp::start(vec![]);
+        let s = open_for_kick(cx);
+        let youtube = s.main.read_with(cx, |m, _| m.youtube.clone());
+        youtube.update(cx, |y, cx| y.fake_session(cx));
+        s.kick.update(cx, |k, cx| k.fake_session(Some(server.base()), cx));
+        let before = s.chat.read_with(cx, |c, _| c.lines().len());
+        let long = "a".repeat(501);
+        write_and_send(&s, &long, cx);
+        assert!(last_error(&s, cx).contains("demasiado largo"), "{}", last_error(&s, cx));
+        // No llegó a YouTube (su sesión falsa no tiene directo y lo diría con otro error).
+        let new_lines = s.chat.read_with(cx, |c, _| c.lines().len()) - before;
+        assert_eq!(new_lines, 1, "sólo el aviso del límite de Kick");
+        assert_eq!(s.panel.read_with(cx, |p, cx| p.message.read(cx).value().to_string()), long);
+        settle(cx);
+        assert!(server.requests().is_empty());
         s.main.update(cx, |m, _| m.engine.shutdown());
     }
 
