@@ -12,6 +12,7 @@ use super::chat::Chat;
 use super::live_panel::LivePanel;
 use super::meters::{self, Meters};
 use super::twitch::Twitch;
+use super::kick::Kick;
 use super::youtube::YouTube;
 use super::{CopyItem, PasteItem, Redo, Undo};
 use super::{
@@ -169,6 +170,7 @@ pub struct MainView {
     pub twitch: Entity<Twitch>,
     /// Sesión de YouTube: inicio de sesión y chat.
     pub youtube: Entity<YouTube>,
+    pub kick: Entity<Kick>,
     /// Mensaje del chat que se muestra ahora en el directo.
     pub chat_highlight: Option<crate::config::ChatHighlight>,
     /// Lienzo que se edita en el preview (ver `editing_canvas`).
@@ -266,7 +268,8 @@ impl MainView {
         let weak = cx.weak_entity();
         let chat = cx.new(|cx| Chat::new(weak.clone(), engine.clone(), &config.ui, cx));
         let twitch = cx.new(|_| Twitch::new(weak.clone(), chat.clone()));
-        let youtube = cx.new(|_| YouTube::new(weak, chat.clone()));
+        let youtube = cx.new(|_| YouTube::new(weak.clone(), chat.clone()));
+        let kick = cx.new(|_| Kick::new(weak, chat.clone()));
         let ticker = cx.new(|_| Ticker);
         let preview_signal = cx.new(|_| Ticker);
         let live_signal = cx.new(|_| Ticker);
@@ -295,6 +298,7 @@ impl MainView {
             chat,
             twitch,
             youtube,
+            kick,
             chat_highlight: None,
             editing: Canvas::Main,
             viewers: Viewers::default(),

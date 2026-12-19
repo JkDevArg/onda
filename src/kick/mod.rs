@@ -9,6 +9,7 @@ pub mod testing;
 pub mod api;
 pub mod capture;
 pub mod chat;
+pub mod commands;
 pub mod pusher;
 
 /// App de Kick Developer con la que se inicia sesión. Kick exige el secreto.

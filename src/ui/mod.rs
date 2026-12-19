@@ -13,6 +13,7 @@ mod chat;
 mod live_panel;
 mod twitch;
 mod youtube;
+mod kick;
 #[cfg(test)]
 mod mouse_tests;
 #[cfg(test)]
