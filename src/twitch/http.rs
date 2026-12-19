@@ -79,21 +79,92 @@ pub fn tls_connect(
     Ok(rustls::StreamOwned::new(conn, sock))
 }
 
-/// `https://host[:puerto]/ruta?consulta` → (host, puerto, "/ruta?consulta").
-fn split_url(url: &str) -> Result<(&str, u16, &str)> {
-    let rest = url.strip_prefix("https://").ok_or_else(|| anyhow!(tr("Sólo se admiten URLs https", "Only https URLs are supported")))?;
+/// Una conexión cifrada o, sólo en los tests, en claro con un servidor local.
+pub enum Conn {
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    Plain(TcpStream),
+}
+
+impl Conn {
+    /// El socket, para fijar los timeouts.
+    pub fn tcp(&self) -> &TcpStream {
+        match self {
+            Conn::Tls(stream) => &stream.sock,
+            Conn::Plain(sock) => sock,
+        }
+    }
+}
+
+impl Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Tls(stream) => stream.read(buf),
+            Conn::Plain(sock) => sock.read(buf),
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Tls(stream) => stream.write(buf),
+            Conn::Plain(sock) => sock.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Conn::Tls(stream) => stream.flush(),
+            Conn::Plain(sock) => sock.flush(),
+        }
+    }
+}
+
+/// Las conexiones en claro sólo existen en los tests, y sólo con `127.0.0.1`.
+fn plain_allowed(host: &str) -> bool {
+    cfg!(test) && host == "127.0.0.1"
+}
+
+/// Abre una conexión: TLS siempre, salvo los servidores locales de los tests.
+pub fn connect(host: &str, port: u16, tls: bool, timeout: Duration) -> Result<Conn> {
+    if tls {
+        return Ok(Conn::Tls(Box::new(tls_connect(host, port, timeout)?)));
+    }
+    if !plain_allowed(host) {
+        bail!("{}", tr("Sólo se admiten conexiones cifradas", "Only encrypted connections are supported"));
+    }
+    let addr = (host, port).to_socket_addrs()?.next().ok_or_else(|| anyhow!(tr("sin direcciones", "no addresses")))?;
+    let sock = TcpStream::connect_timeout(&addr, timeout)
+        .with_context(|| trf!("No se pudo conectar a {host}:{port}", "Could not connect to {host}:{port}"))?;
+    sock.set_nodelay(true).ok();
+    sock.set_read_timeout(Some(timeout))?;
+    sock.set_write_timeout(Some(timeout))?;
+    Ok(Conn::Plain(sock))
+}
+
+/// `https://host[:puerto]/ruta?consulta` → (tls, host, puerto, "/ruta?consulta").
+/// `http://127.0.0.1:puerto/…` sólo se acepta en los tests.
+fn split_url(url: &str) -> Result<(bool, &str, u16, &str)> {
+    let only_https = || anyhow!(tr("Sólo se admiten URLs https", "Only https URLs are supported"));
+    let (tls, rest) = match url.strip_prefix("https://") {
+        Some(rest) => (true, rest),
+        None => (false, url.strip_prefix("http://").ok_or_else(only_https)?),
+    };
     let (authority, path) = match rest.find('/') {
         Some(ix) => rest.split_at(ix),
         None => (rest, "/"),
     };
     let (host, port) = match authority.rsplit_once(':') {
         Some((host, port)) => (host, port.parse().context(tr("Puerto inválido", "Invalid port"))?),
-        None => (authority, 443),
+        None => (authority, if tls { 443 } else { 80 }),
     };
     if host.is_empty() {
         bail!("{}", tr("URL sin servidor", "URL without a server"));
     }
-    Ok((host, port, path))
+    if !tls && !plain_allowed(host) {
+        return Err(only_https());
+    }
+    Ok((tls, host, port, path))
 }
 
 /// Codificación de porcentaje para formularios y consultas (RFC 3986, sin reservados).
@@ -126,15 +197,17 @@ pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Body) ->
         Body::Form(text) => (Some("application/x-www-form-urlencoded"), text.into_bytes()),
         Body::Json(value) => (Some("application/json"), serde_json::to_vec(value)?),
     };
-    let origin_host = split_url(url)?.0.to_string();
+    let origin_host = split_url(url)?.1.to_string();
+    let custom_agent = headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent"));
     let mut current_url = url.to_string();
     for _ in 0..=5 {
-        let (host, port, path) = split_url(&current_url)?;
+        let (tls, host, port, path) = split_url(&current_url)?;
         let same_host = host.eq_ignore_ascii_case(&origin_host);
-        let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Onda/{}\r\nAccept: application/json\r\nConnection: close\r\n",
-            env!("CARGO_PKG_VERSION")
-        );
+        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n");
+        if !custom_agent {
+            head.push_str(&format!("User-Agent: Onda/{}\r\n", env!("CARGO_PKG_VERSION")));
+        }
+        head.push_str("Accept: application/json\r\nConnection: close\r\n");
         for (name, value) in headers {
             if !same_host && name.eq_ignore_ascii_case("authorization") {
                 continue;
@@ -151,7 +224,7 @@ pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Body) ->
         }
         head.push_str("\r\n");
 
-        let mut stream = tls_connect(host, port, TIMEOUT)?;
+        let mut stream = connect(host, port, tls, TIMEOUT)?;
         stream.write_all(head.as_bytes())?;
         stream.write_all(&payload)?;
         stream.flush()?;
@@ -193,7 +266,8 @@ pub fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Body) ->
             && let Some(loc) = location
         {
             current_url = if loc.starts_with('/') {
-                if port == 443 { format!("https://{host}{loc}") } else { format!("https://{host}:{port}{loc}") }
+                let scheme = if tls { "https" } else { "http" };
+                if port == 443 && tls { format!("{scheme}://{host}{loc}") } else { format!("{scheme}://{host}:{port}{loc}") }
             } else {
                 loc
             };
@@ -319,8 +393,9 @@ mod tests {
 
     #[test]
     fn splits_urls() {
-        assert_eq!(split_url("https://api.twitch.tv/helix/users?id=1").unwrap(), ("api.twitch.tv", 443, "/helix/users?id=1"));
-        assert_eq!(split_url("https://localhost:8443").unwrap(), ("localhost", 8443, "/"));
+        assert_eq!(split_url("https://api.twitch.tv/helix/users?id=1").unwrap(), (true, "api.twitch.tv", 443, "/helix/users?id=1"));
+        assert_eq!(split_url("https://localhost:8443").unwrap(), (true, "localhost", 8443, "/"));
+        assert_eq!(split_url("http://127.0.0.1:9/a").unwrap(), (false, "127.0.0.1", 9, "/a"));
         assert!(split_url("http://api.twitch.tv/").is_err());
     }
 
@@ -355,6 +430,31 @@ mod tests {
         assert_eq!(r.status, 204);
         assert!(parse_response(b"HTTP/1.1 200 OK\r\n\r\n{}").unwrap().is_none());
         assert_eq!(parse_response_eof(b"HTTP/1.1 200 OK\r\n\r\n{}").unwrap().body, b"{}");
+    }
+
+    #[test]
+    fn plain_http_reaches_a_loopback_server_in_tests() {
+        let server = crate::kick::testing::FakeHttp::start(vec![(200, r#"{"a":1}"#.into())]);
+        let resp = request("GET", &format!("{}/x?y=1", server.base()), &[], Body::None).unwrap();
+        assert_eq!((resp.status, resp.body.as_slice()), (200, br#"{"a":1}"#.as_slice()));
+        let req = &server.requests()[0];
+        assert_eq!((req.method.as_str(), req.path.as_str()), ("GET", "/x?y=1"));
+    }
+
+    #[test]
+    fn plain_http_to_other_hosts_is_refused() {
+        assert!(request("GET", "http://example.com/", &[], Body::None).is_err());
+        assert!(request("GET", "http://localhost:1/", &[], Body::None).is_err());
+    }
+
+    #[test]
+    fn a_user_agent_header_replaces_the_default() {
+        let server = crate::kick::testing::FakeHttp::start(vec![(200, "{}".into())]);
+        request("GET", &format!("{}/", server.base()), &[("User-Agent", "Mozilla/5.0 prueba")], Body::None).unwrap();
+        let req = &server.requests()[0];
+        let agents: Vec<_> = req.headers.iter().filter(|(k, _)| k == "user-agent").collect();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(req.header("user-agent"), Some("Mozilla/5.0 prueba"));
     }
 
     #[test]
