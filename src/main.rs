@@ -33,6 +33,9 @@ fn main() {
     if args.iter().any(|a| a == "--import-obs") {
         std::process::exit(obs_import::cli(&args));
     }
+    if args.iter().any(|a| a == "--kick-capture") {
+        std::process::exit(kick::capture::cli(&args));
+    }
     if args.iter().any(|a| a == "--selftest") {
         // En Windows no hace falta un run loop en el hilo principal: la prueba
         // corre aquí mismo y el proceso sale con su código.

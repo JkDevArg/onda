@@ -6,6 +6,9 @@ use crate::config::KickClient;
 #[cfg(test)]
 pub mod testing;
 
+pub mod capture;
+pub mod pusher;
+
 /// App de Kick Developer con la que se inicia sesión. Kick exige el secreto.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Credentials {
