@@ -566,6 +566,14 @@ fn stall_reference(now: u64, previous: u64, from: u64) -> u64 {
 }
 
 
+/// Las pruebas abren de una en una las sesiones del chip: el driver de AMD
+/// deja de contestar a alguna si se abren ocho a la vez, y Onda nunca lo hace.
+#[cfg(test)]
+fn hardware_turn() -> parking_lot::MutexGuard<'static, ()> {
+    static TURN: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    TURN.lock()
+}
+
 #[cfg(test)]
 fn test_config(width: u32, height: u32, fps: u32, kbps: u32, keyframe_sec: u32, kind: EncoderKind) -> VideoEncoderConfig {
     VideoEncoderConfig {
@@ -583,6 +591,7 @@ fn nv12_pool(width: u32, height: u32) -> super::sys::BufferPool {
 #[cfg(test)]
 #[test]
 fn the_first_frame_publishes_its_sequence_header_and_then_a_keyframe() {
+    let _turn = hardware_turn();
     let cfg = test_config(640, 360, 60, 2500, 2, EncoderKind::H264Hardware);
     let (tx, rx) = std::sync::mpsc::channel();
     let encoder = VideoEncoder::new(&cfg, Box::new(move |pkt| tx.send(pkt).unwrap())).unwrap();
@@ -604,6 +613,7 @@ fn the_first_frame_publishes_its_sequence_header_and_then_a_keyframe() {
 #[cfg(test)]
 #[test]
 fn encoders_emit_periodic_keyframes_in_media_time() {
+    let _turn = hardware_turn();
     let pool = nv12_pool(320, 180);
     let frame = pool.next().unwrap();
     for kind in [EncoderKind::H264Hardware, EncoderKind::H264Software] {
@@ -623,6 +633,7 @@ fn encoders_emit_periodic_keyframes_in_media_time() {
 #[cfg(test)]
 #[test]
 fn a_lost_session_is_recreated_and_resumes_with_a_keyframe() {
+    let _turn = hardware_turn();
     let cfg = test_config(320, 180, 30, 800, 2, EncoderKind::H264Hardware);
     let (tx, rx) = std::sync::mpsc::channel();
     let encoder = VideoEncoder::new(&cfg, Box::new(move |pkt| tx.send(pkt).unwrap())).unwrap();
@@ -657,6 +668,7 @@ fn a_lost_session_is_recreated_and_resumes_with_a_keyframe() {
 #[cfg(test)]
 #[test]
 fn a_hung_hardware_session_recovers_and_then_falls_back_to_software() {
+    let _turn = hardware_turn();
     let cfg = test_config(320, 180, 30, 800, 2, EncoderKind::H264Hardware);
     let (tx, rx) = std::sync::mpsc::channel();
     let encoder = VideoEncoder::new(&cfg, Box::new(move |pkt| tx.send(pkt).unwrap())).unwrap();
@@ -699,6 +711,7 @@ fn a_hung_hardware_session_recovers_and_then_falls_back_to_software() {
 #[cfg(test)]
 #[test]
 fn frames_of_another_size_are_scaled_to_the_encoder() {
+    let _turn = hardware_turn();
     // Una calidad de 640×360 de un lienzo de 1280×720 (Twitch Enhanced).
     let cfg = test_config(640, 360, 30, 1000, 2, EncoderKind::H264Hardware);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -716,6 +729,7 @@ fn frames_of_another_size_are_scaled_to_the_encoder() {
 #[cfg(test)]
 #[test]
 fn hevc_requests_are_encoded_as_h264() {
+    let _turn = hardware_turn();
     let cfg = test_config(320, 180, 30, 800, 2, EncoderKind::HevcHardware);
     let (tx, rx) = std::sync::mpsc::channel();
     let encoder = VideoEncoder::new(&cfg, Box::new(move |pkt| tx.send(pkt).unwrap())).unwrap();
@@ -729,6 +743,7 @@ fn hevc_requests_are_encoded_as_h264() {
 #[cfg(test)]
 #[test]
 fn a_session_that_accepts_frames_but_never_answers_is_lost() {
+    let _turn = hardware_turn();
     const S: u64 = 1_000_000_000;
     let stalled = |now: u64, previous: u64, from: u64, output: u64| {
         let from = stall_reference(now, previous, from);
@@ -747,6 +762,7 @@ fn a_session_that_accepts_frames_but_never_answers_is_lost() {
 #[cfg(test)]
 #[test]
 fn keyframes_align_across_tracks_and_recovery_waits_for_the_next_gop() {
+    let _turn = hardware_turn();
     let open = |fps, keyframe_sec, clock: &Arc<KeyframeClock>| {
         let cfg = VideoEncoderConfig {
             width: 320, height: 180, fps, bitrate_kbps: 400, keyframe_sec,

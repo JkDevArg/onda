@@ -102,6 +102,10 @@ struct Shared {
     ready: Condvar,
     /// Pruebas: el hilo de eventos ignora al MFT (como un driver colgado).
     hung: std::sync::atomic::AtomicBool,
+    /// Pruebas: el apagado del MFT tarda como un driver que no contesta.
+    stall_shutdown: std::sync::atomic::AtomicBool,
+    /// Ya se pidió el apagado.
+    shut: std::sync::atomic::AtomicBool,
 }
 
 /// Lo que devuelve una llamada a `ProcessOutput`.
@@ -434,6 +438,8 @@ impl H264Encoder {
                 }),
                 ready: Condvar::new(),
                 hung: std::sync::atomic::AtomicBool::new(false),
+                stall_shutdown: std::sync::atomic::AtomicBool::new(false),
+                shut: std::sync::atomic::AtomicBool::new(false),
             });
             shared.read_sequence_header();
             Ok(shared)
@@ -592,13 +598,59 @@ impl H264Encoder {
         self.shared.hung.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Pruebas: el apagado del MFT no vuelve en 10 s (driver trabado).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn stall_shutdown_for_tests(&self) {
+        self.shared.stall_shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// ¿Se ha detenido el MFT (apagado, dispositivo perdido)? Ya no codificará más.
     pub fn is_dead(&self) -> bool {
         self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).dead
     }
 
-    /// Apaga el MFT: los envíos siguientes fallan.
+    /// Apaga el MFT: los envíos siguientes fallan. Una sola vez, y sin esperar
+    /// más de `SHUTDOWN_TIMEOUT`: un driver trabado no contesta al apagado y
+    /// dejaría colgado a quien lo pide (la recuperación, el cierre del directo).
     pub fn shutdown(&self) {
+        use std::sync::atomic::Ordering;
+        if !self.shared.shut.swap(true, Ordering::AcqRel) {
+            let work = ShutdownWork { shared: self.shared.clone(), activate: self.activate.clone() };
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new().name("onda-mft-shutdown".into()).spawn(move || {
+                work.run();
+                let _ = done_tx.send(());
+            });
+            match spawned {
+                Ok(_) => {
+                    if done_rx.recv_timeout(SHUTDOWN_TIMEOUT).is_err() {
+                        log::warn!("El codificador {} no se apagó a tiempo: se abandona", self.name);
+                    }
+                }
+                Err(e) => log::warn!("No se pudo apagar el codificador {}: {e}", self.name),
+            }
+        }
+        self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).dead = true;
+        self.shared.ready.notify_all();
+    }
+}
+
+/// Lo que tarda como mucho `shutdown` en volver; el apagado sigue después solo.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// El apagado del MFT, para su hilo.
+struct ShutdownWork {
+    shared: Arc<Shared>,
+    activate: IMFActivate,
+}
+// SAFETY: objetos MTA de apartamento libre (ver `Shared`).
+unsafe impl Send for ShutdownWork {}
+
+impl ShutdownWork {
+    fn run(self) {
+        if self.shared.stall_shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_secs(10));
+        }
         let t = &self.shared.transform;
         // SAFETY: mensajes sin punteros; tras apagar el MFT, `GetEvent` devuelve
         // error y el hilo de eventos termina.
@@ -610,8 +662,6 @@ impl H264Encoder {
             }
             let _ = self.activate.ShutdownObject();
         }
-        self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).dead = true;
-        self.shared.ready.notify_all();
     }
 }
 
@@ -980,6 +1030,18 @@ mod tests {
         println!("{}: p95 encode {:?}, máx {:?}, salida {out}, {:?}", encoder.name(), p95, calls.last().unwrap(), start.elapsed());
         assert_eq!(out, 300);
         assert!(p95 < Duration::from_millis(4), "p95 de encode() {p95:?}");
+    }
+
+    #[test]
+    fn dropping_an_encoder_whose_driver_never_shuts_down_does_not_hang() {
+        let cfg = H264Config { width: 320, height: 180, fps: 30, bitrate_kbps: 400, gop_frames: 30, ..Default::default() };
+        let encoder = H264Encoder::open(&cfg, true).unwrap();
+        encoder.stall_shutdown_for_tests();
+        let start = Instant::now();
+        encoder.shutdown();
+        assert!(encoder.is_dead());
+        drop(encoder);
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
     }
 
     #[test]
