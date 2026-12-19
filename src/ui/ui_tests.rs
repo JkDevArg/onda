@@ -873,6 +873,28 @@ fn youtube_client_is_set_from_settings(cx: &mut TestAppContext) {
     main.update(&mut cx, |m, _| m.engine.shutdown());
 }
 
+#[cfg_attr(not(debug_assertions), ignore = "los selectores de depuración sólo existen en debug")]
+#[gpui_kit::test]
+fn kick_settings_show_the_redirect_uri(cx: &mut TestAppContext) {
+    assert_eq!(crate::kick::api::redirect_uri(crate::kick::api::PORTS[0]), "http://localhost:47813/kick/callback");
+    let (handle, main) = open(cx);
+    // Sólo el destino de Kick, para que su tarjeta quede a la vista sin desplazar.
+    main.update(cx, |m, _| m.config.destinations.retain(|d| d.platform == Platform::Kick));
+    cx.update_window(handle, |_, window, cx| {
+        main.update(cx, |m, cx| settings::open_tab(m, 0, window, cx));
+        frame(window, cx);
+    })
+    .unwrap();
+    let mut cx = gpui_kit::VisualTestContext::from_window(handle, cx);
+    assert!(cx.debug_bounds("kick-redirect-uri").is_some(), "la URI de retorno se ve en Ajustes → Emisión");
+    let input = cx.debug_bounds("kick-client-id").expect("campo del Client ID de Kick");
+    cx.simulate_click(input.center(), gpui_kit::Modifiers::default());
+    cx.simulate_input("kick-id");
+    main.read_with(&cx, |m, _| assert_eq!(m.config.kick_client.id, "kick-id"));
+    cx.update(|window, cx| frame(window, cx));
+    main.update(&mut cx, |m, _| m.engine.shutdown());
+}
+
 /// En Windows no hay menú de la app: «Acerca de» (con la atribución que exige
 /// NOTICE.md) se abre desde Ajustes → General.
 #[cfg_attr(not(debug_assertions), ignore = "los selectores de depuración sólo existen en debug")]

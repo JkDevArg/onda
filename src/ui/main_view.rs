@@ -586,7 +586,7 @@ impl MainView {
     }
 
     pub fn has_chat_accounts(&self) -> bool {
-        self.config.twitch.is_some() || self.config.youtube.is_some()
+        self.config.twitch.is_some() || self.config.youtube.is_some() || self.config.kick.is_some()
     }
 
     pub fn toggle_chat_panel(&mut self, cx: &mut Context<Self>) {
@@ -1564,17 +1564,18 @@ impl Shell {
         focus.focus(window, cx);
 
         // Twitch y YouTube: retoman las sesiones guardadas y se prepara el panel de chat.
-        let (chat, twitch, youtube) = {
+        let (chat, twitch, youtube, kick) = {
             let m = main.read(cx);
-            (m.chat.clone(), m.twitch.clone(), m.youtube.clone())
+            (m.chat.clone(), m.twitch.clone(), m.youtube.clone(), m.kick.clone())
         };
-        let (twitch_account, youtube_account) = {
+        let (twitch_account, youtube_account, kick_account) = {
             let config = &main.read(cx).config;
-            (config.twitch.clone(), config.youtube.clone())
+            (config.twitch.clone(), config.youtube.clone(), config.kick.clone())
         };
         let handle = window.window_handle();
         twitch.update(cx, |t, cx| t.start(twitch_account, handle, cx));
         youtube.update(cx, |y, cx| y.start(youtube_account, handle, cx));
+        kick.update(cx, |k, cx| k.start(kick_account, handle, cx));
         let chat_panel = cx.new(|cx| LivePanel::new(main.clone(), chat, twitch, youtube, window, cx));
         let show_chat = chat_panel_visible(&main, cx);
         let _subs = vec![
@@ -1699,9 +1700,10 @@ impl Shell {
         if self.close_state != CloseState::Stopping {
             self.close_state = CloseState::Stopping;
             // Los tokens renovados en segundo plano, antes del último guardado.
-            let (twitch, youtube) = self.main.read_with(cx, |m, _| (m.twitch.clone(), m.youtube.clone()));
+            let (twitch, youtube, kick) = self.main.read_with(cx, |m, _| (m.twitch.clone(), m.youtube.clone(), m.kick.clone()));
             twitch.update(cx, |t, cx| t.sync_tokens(cx));
             youtube.update(cx, |y, cx| y.sync_tokens(cx));
+            kick.update(cx, |k, cx| k.sync_tokens(cx));
             self.main.update(cx, |m, _| {
                 m.save_now();
                 m.engine.shutdown();

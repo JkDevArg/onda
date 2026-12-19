@@ -6,7 +6,7 @@ use crate::i18n::tr;
 use crate::config::{
     AUDIO_BITRATES, Canvas, Destination, EncoderKind, FRAME_RATES, H264Profile, MouseAction, Platform, RESOLUTIONS,
     RateControl,
-    RecordCodec, RecordQuality, VERTICAL_RESOLUTIONS, YouTubeClient,
+    KickClient, RecordCodec, RecordQuality, VERTICAL_RESOLUTIONS, YouTubeClient,
 };
 use crate::engine::devices::{self, DeviceInfo};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -38,6 +38,10 @@ pub struct SettingsView {
     record_dir: Entity<InputState>,
     /// Cliente OAuth de YouTube: Client ID y secreto.
     youtube_client: [Entity<InputState>; 2],
+    /// App de Kick Developer: Client ID y Client Secret.
+    kick_client: [Entity<InputState>; 2],
+    /// Id de la sala del chat de Kick pegado a mano.
+    kick_room: Entity<InputState>,
     /// Idioma de los textos de ejemplo de los campos (se puede cambiar con Ajustes abierto).
     english: bool,
     _subs: Vec<Subscription>,
@@ -55,9 +59,10 @@ pub fn open_tab(m: &mut MainView, tab: usize, window: &mut Window, cx: &mut Cont
     let config = m.config.clone();
     let twitch = m.twitch.clone();
     let youtube = m.youtube.clone();
+    let kick = m.kick.clone();
     let live = m.live_signal.clone();
     let view = cx.new(|cx| {
-        let mut view = SettingsView::new(main, twitch, youtube, live, &config, window, cx);
+        let mut view = SettingsView::new(main, twitch, youtube, kick, live, &config, window, cx);
         view.tab = tab.min(TAB_COUNT - 1);
         view
     });
@@ -120,6 +125,7 @@ impl SettingsView {
         main: Entity<MainView>,
         twitch: Entity<super::twitch::Twitch>,
         youtube: Entity<super::youtube::YouTube>,
+        kick: Entity<super::kick::Kick>,
         live: Entity<super::main_view::Ticker>,
         config: &crate::config::Config,
         window: &mut Window,
@@ -134,6 +140,7 @@ impl SettingsView {
             }),
             cx.observe(&twitch, |_, _, cx| cx.notify()),
             cx.observe(&youtube, |_, _, cx| cx.notify()),
+            cx.observe(&kick, |_, _, cx| cx.notify()),
             // Estado de Enhanced Broadcasting durante el directo.
             cx.observe(&live, |_, _, cx| cx.notify()),
             // Al cerrar Ajustes deja de esperar el botón del ratón que se iba a asignar.
@@ -211,6 +218,44 @@ impl SettingsView {
             }));
             state
         });
+        let kick_saved = &config.kick_client;
+        let set_kick_id: fn(&mut KickClient, String) = |c, v| c.id = v;
+        let set_kick_secret: fn(&mut KickClient, String) = |c, v| c.secret = v;
+        let [kick_id_placeholder, kick_secret_placeholder] = kick_client_placeholders();
+        let kick_client = [
+            (&kick_saved.id, kick_id_placeholder, false, set_kick_id),
+            (&kick_saved.secret, kick_secret_placeholder, true, set_kick_secret),
+        ]
+        .map(|(value, placeholder, masked, set)| {
+            let state =
+                cx.new(|cx| InputState::new(window, cx).default_value(value.clone()).placeholder(placeholder).masked(masked));
+            subs.push(cx.subscribe(&state, move |this: &mut Self, state, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let value = state.read(cx).value().trim().to_string();
+                    this.main.update(cx, |m, cx| {
+                        set(&mut m.config.kick_client, value);
+                        m.settings_changed(cx);
+                    });
+                }
+            }));
+            state
+        });
+        let room = config.kick_chatroom_override.map(|id| id.to_string()).unwrap_or_default();
+        let kick_room = cx.new(|cx| InputState::new(window, cx).default_value(room).placeholder(kick_room_placeholder()));
+        // Se aplica al pulsar Intro o salir del campo (cada cambio reinicia la lectura).
+        subs.push(cx.subscribe(&kick_room, move |_: &mut Self, state, ev: &InputEvent, cx| {
+            if !matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                return;
+            }
+            let text = state.read(cx).value().trim().to_string();
+            let id = match text.parse::<u64>() {
+                Ok(id) => Some(id),
+                Err(_) if text.is_empty() => None,
+                // Sólo dígitos: lo demás no se aplica.
+                Err(_) => return,
+            };
+            kick.update(cx, |k, cx| k.set_chatroom_override(id, cx));
+        }));
         let mut this = Self {
             main,
             tab: 0,
@@ -219,6 +264,8 @@ impl SettingsView {
             vertical_bitrate,
             record_dir,
             youtube_client,
+            kick_client,
+            kick_room,
             english: crate::i18n::is_english(),
             _subs: subs,
         };
@@ -281,6 +328,10 @@ impl SettingsView {
         for (input, text) in self.youtube_client.iter().zip(youtube_client_placeholders()) {
             set(input, text);
         }
+        for (input, text) in self.kick_client.iter().zip(kick_client_placeholders()) {
+            set(input, text);
+        }
+        set(&self.kick_room, kick_room_placeholder());
     }
 
     /// Crea los campos de destinos nuevos y actualiza las claves o servidores cambiados desde fuera.
@@ -343,6 +394,15 @@ fn dest_placeholders() -> [&'static str; 3] {
 /// Textos de ejemplo del cliente OAuth de YouTube: Client ID y secreto.
 fn youtube_client_placeholders() -> [&'static str; 2] {
     ["Client ID (….apps.googleusercontent.com)", tr("Secreto del cliente", "Client secret")]
+}
+
+/// Textos de ejemplo de la app de Kick: Client ID y Client Secret.
+fn kick_client_placeholders() -> [&'static str; 2] {
+    ["Client ID", "Client Secret"]
+}
+
+fn kick_room_placeholder() -> &'static str {
+    tr("Id de la sala (opcional)", "Chat room id (optional)")
 }
 
 /// Opciones del selector de micrófono: el predeterminado del sistema (con el
@@ -558,6 +618,45 @@ fn notice(text: &'static str, cx: &App) -> Div {
 }
 
 impl SettingsView {
+    /// Ajustes de Kick bajo su destino: la app, la URI de retorno, la sala y la sesión.
+    fn kick_settings(&self, kick: &Entity<super::kick::Kick>, main: &Entity<MainView>, cx: &App) -> Div {
+        let k = kick.read(cx);
+        let muted = cx.theme().muted_foreground;
+        let uri = crate::kick::api::redirect_uri(crate::kick::api::PORTS[0]);
+        let [id, secret] = &self.kick_client;
+        v_flex()
+            .gap_2()
+            .when(k.asks_client(), |el| {
+                let copy = uri.clone();
+                el.when(!crate::kick::built_in_id(), |el| {
+                    el.child(div().debug_selector(|| "kick-client-id".into()).child(Input::new(id).small()))
+                })
+                .child(Input::new(secret).small().mask_toggle())
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .debug_selector(|| "kick-redirect-uri".into())
+                        .child(div().text_xs().text_color(muted).child(tr("URI de retorno:", "Redirect URI:")))
+                        .child(div().text_xs().font_family("Consolas").child(uri))
+                        .child(
+                            Button::new("kick-copy-uri")
+                                .ghost()
+                                .xsmall()
+                                .label(tr("Copiar", "Copy"))
+                                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                        )
+                        .child(div().flex_1().min_w_0().text_xs().text_color(muted).child(tr(
+                            "Registra también la de 47814.",
+                            "Register the 47814 one too.",
+                        ))),
+                )
+            })
+            .when(k.channel.is_some(), |el| {
+                el.child(div().debug_selector(|| "kick-room-id".into()).child(Input::new(&self.kick_room).small()))
+            })
+            .child(super::kick::settings_block(kick, main, cx))
+    }
+
     fn stream_tab(&self, cx: &mut Context<Self>) -> Div {
         let main = self.main.clone();
         let m = main.read(cx);
@@ -568,6 +667,8 @@ impl SettingsView {
         let twitch_connected = m.config.twitch.is_some();
         let first_twitch = m.config.primary_destination(Platform::Twitch).map(|d| d.id);
         let first_youtube = m.config.primary_destination(Platform::YouTube).map(|d| d.id);
+        let first_kick = m.config.primary_destination(Platform::Kick).map(|d| d.id);
+        let kick = m.kick.clone();
         let has_youtube_vertical = dests.iter().any(|d| d.platform == Platform::YouTube && Some(d.id) != first_youtube);
         let theme = cx.theme().clone();
         let vertical_on = m.config.vertical.enabled;
@@ -578,6 +679,7 @@ impl SettingsView {
             // Las cuentas se vinculan al destino principal de su plataforma.
             let linked = first_twitch == Some(id);
             let linked_youtube = first_youtube == Some(id);
+            let linked_kick = first_kick == Some(id);
             // Señal extra de una plataforma (p. ej. YouTube vertical): con nombre propio y se puede borrar.
             let extra = !custom && Some(id) != m.config.primary_destination(dest.platform).map(|d| d.id);
             let named = custom || extra;
@@ -630,6 +732,7 @@ impl SettingsView {
                             .child(Input::new(secret).small().mask_toggle())
                     })
                     .when(linked_youtube, |el| el.child(super::youtube::settings_block(&youtube, &main, cx)))
+                    .when(linked_kick, |el| el.child(self.kick_settings(&kick, &main, cx)))
                     .when(vertical_on, |el| {
                         let current = dest.canvas;
                         let weak = main.downgrade();

@@ -146,6 +146,16 @@ pub struct ChatHandle {
     stop: Arc<AtomicBool>,
 }
 
+impl ChatHandle {
+    /// Lector que no abre ningún hilo: en los tests de interfaz un hilo que
+    /// sobrevive al test despierta, al terminar, tareas del planificador de
+    /// otro test y GPUI aborta el proceso.
+    #[cfg(test)]
+    pub(crate) fn idle() -> Self {
+        ChatHandle { stop: Arc::new(AtomicBool::new(true)) }
+    }
+}
+
 impl Drop for ChatHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
