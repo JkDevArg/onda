@@ -10,6 +10,31 @@ la alternativa nativa a OBS escrita en Rust por midudev.
 Onda no es Midulive ni está respaldado por su autor. "Midulive" y su ícono son
 marcas de Miguel Ángel Durán (midudev); ver [TRADEMARKS.md](TRADEMARKS.md).
 
+## Demo
+
+![Onda transmitiendo en vivo a un servidor RTMP local: se inicia la emisión, se cambia de escena y se vuelve](docs/media/demo.gif)
+
+En 20 segundos:
+
+1. **La escena se compone en la GPU:** título, subtítulo, cuenta atrás y un clip en
+   bucle, en la vista previa a 1080p30.
+2. **Iniciar transmisión:** Onda codifica una vez con H.264 por hardware y emite al
+   destino activo. Aparecen *EN VIVO*, el bitrate real (~6 Mbps) y el uso de CPU y memoria.
+3. **Cambio de escena en vivo:** de *Directo* a *Pausa* y de vuelta, con fundido de
+   300 ms, sin cortar la emisión. Para detener hay que mantener pulsado el botón, así
+   no se corta un directo por error.
+
+### Pruébalo sin cuentas
+
+No hace falta ninguna plataforma: basta con un servidor RTMP local.
+
+1. Descarga [MediaMTX](https://github.com/bluenviron/mediamtx/releases/latest) y
+   arráncalo (ver [docs/pruebas-locales.md](docs/pruebas-locales.md)).
+2. En Onda, ve a **Ajustes → Emisión → Añadir RTMP personalizado**, con el servidor
+   `rtmp://127.0.0.1:1935/live` y la clave `prueba`.
+3. Pulsa **Iniciar transmisión** y míralo con `ffplay rtmp://127.0.0.1:1935/live/prueba`
+   (o en VLC → Abrir ubicación de red).
+
 ## Qué hace
 
 - Transmite a YouTube, Twitch, Kick, TikTok, Instagram, X o cualquier servidor RTMP.
@@ -30,8 +55,8 @@ Windows 10 22H2 o Windows 11, x64, con una GPU con Direct3D 11.
 ## Compilar
 
 ```powershell
-git clone <este repositorio>
-cd Onda
+git clone https://github.com/JkDevArg/onda.git
+cd onda
 cargo run --release
 ```
 
