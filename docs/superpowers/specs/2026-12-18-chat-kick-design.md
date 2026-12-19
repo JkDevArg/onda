@@ -1,6 +1,6 @@
 # Chat de Kick en Onda: diseño
 
-Estado: pendiente de aprobación.
+Estado: aprobado.
 
 ## Para qué
 
