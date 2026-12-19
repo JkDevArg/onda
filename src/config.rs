@@ -1027,29 +1027,34 @@ impl Default for ChatOverlayStyle {
 /// Qué chats muestra una fuente «Chat».
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChatPlatforms {
+    /// Todos los chats conectados («Both» en configuraciones de antes de Kick).
     #[default]
-    Both,
+    #[serde(alias = "Both")]
+    All,
     Twitch,
     YouTube,
+    Kick,
 }
 
 impl ChatPlatforms {
-    pub const ALL: [ChatPlatforms; 3] = [ChatPlatforms::Both, ChatPlatforms::Twitch, ChatPlatforms::YouTube];
+    pub const ALL: [ChatPlatforms; 4] = [ChatPlatforms::All, ChatPlatforms::Twitch, ChatPlatforms::YouTube, ChatPlatforms::Kick];
 
     pub fn label(self) -> &'static str {
         match self {
-            ChatPlatforms::Both => tr("Ambos", "Both"),
+            ChatPlatforms::All => tr("Todos", "All"),
             ChatPlatforms::Twitch => "Twitch",
             ChatPlatforms::YouTube => "YouTube",
+            ChatPlatforms::Kick => "Kick",
         }
     }
 
     #[allow(dead_code)] // lo usa la tarjeta del chat con DirectWrite (fase 2)
     pub fn includes(self, platform: Platform) -> bool {
         match self {
-            ChatPlatforms::Both => true,
+            ChatPlatforms::All => true,
             ChatPlatforms::Twitch => platform == Platform::Twitch,
             ChatPlatforms::YouTube => platform == Platform::YouTube,
+            ChatPlatforms::Kick => platform == Platform::Kick,
         }
     }
 }
@@ -2446,6 +2451,14 @@ mod canvas_tests {
         assert_eq!(config.transition, TransitionSettings::default());
         assert!(!config.vertical.enabled && config.output.dynamic_bitrate);
         assert!(config.hide_notifications, "los avisos se ocultan por defecto, también en configuraciones de antes");
+    }
+
+    #[test]
+    fn old_both_reads_as_all_and_kick_is_filtered() {
+        assert_eq!(serde_json::from_str::<ChatPlatforms>("\"Both\"").unwrap(), ChatPlatforms::All);
+        assert!(ChatPlatforms::All.includes(Platform::Kick));
+        assert!(ChatPlatforms::Kick.includes(Platform::Kick) && !ChatPlatforms::Kick.includes(Platform::Twitch));
+        assert_eq!(ChatPlatforms::ALL.len(), 4);
     }
 
     #[test]

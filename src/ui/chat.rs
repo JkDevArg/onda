@@ -249,7 +249,7 @@ impl Chat {
 
     /// Pasa los últimos mensajes a las fuentes «Chat» (que sólo trabajan si se ven).
     fn update_feeds(&self) {
-        let mut left = [(Platform::Twitch, FEED_LINES), (Platform::YouTube, FEED_LINES)];
+        let mut left = [(Platform::Twitch, FEED_LINES), (Platform::YouTube, FEED_LINES), (Platform::Kick, FEED_LINES)];
         let mut messages = Vec::new();
         for line in self.lines.iter().rev().filter(|line| !line.deleted) {
             let Line::Message(message) = &line.line else { continue };
@@ -261,6 +261,17 @@ impl Chat {
         }
         messages.reverse();
         self.engine.set_chat_messages(messages);
+    }
+
+    /// Id de Kick del autor del último mensaje de Kick con ese nombre (sin
+    /// distinguir mayúsculas y sin `@`). Los mensajes borrados también cuentan:
+    /// sirve para moderar a quien acaba de escribir algo que ya se borró.
+    pub fn kick_user_id(&self, name: &str) -> Option<String> {
+        let name = name.trim().trim_start_matches('@');
+        self.lines.iter().rev().find_map(|line| match &line.line {
+            Line::Message(m) if m.platform == Platform::Kick && m.name.eq_ignore_ascii_case(name) => Some(m.author.clone()),
+            _ => None,
+        })
     }
 
     /// Marca como eliminados los mensajes que cumplen `matches`.
@@ -858,6 +869,43 @@ mod tests {
             emotes: Vec::new(),
             avatar: None,
         }
+    }
+
+    fn kick_message(id: &str, author: &str, name: &str) -> Message {
+        Message { platform: Platform::Kick, id: id.into(), author: author.into(), name: name.into(), ..message(vec![], None) }
+    }
+
+    #[gpui_kit::test]
+    fn kick_messages_reach_the_canvas_chat(cx: &mut TestAppContext) {
+        let (_, main) = crate::ui::ui_tests::open(cx);
+        let chat = main.read_with(cx, |m, _| m.chat.clone());
+        chat.update(cx, |c, cx| {
+            let mut m = kick_message("m-1", "1001", "Ana_Prueba");
+            m.text = "hola desde Kick".into();
+            c.push(Line::Message(m), cx);
+        });
+        main.update(cx, |m, _| {
+            let feed = m.engine.chat_messages();
+            assert!(feed.iter().any(|f| f.platform == Platform::Kick && f.content.text == "hola desde Kick"), "{}", feed.len());
+            m.engine.shutdown();
+        });
+    }
+
+    #[gpui_kit::test]
+    fn kick_user_is_found_by_name_from_the_latest_message(cx: &mut TestAppContext) {
+        let (_, main) = crate::ui::ui_tests::open(cx);
+        let chat = main.read_with(cx, |m, _| m.chat.clone());
+        chat.update(cx, |c, cx| {
+            c.push(Line::Message(kick_message("m-1", "1001", "Ana_Prueba")), cx);
+            c.push(Line::Message(kick_message("m-2", "1003", "ana_prueba")), cx);
+            c.push(Line::Message(Message { platform: Platform::Twitch, name: "Beto".into(), ..message(vec![], None) }), cx);
+            assert_eq!(c.kick_user_id("@ANA_prueba").as_deref(), Some("1003"));
+            assert_eq!(c.kick_user_id("Beto"), None, "Beto es de Twitch");
+            assert_eq!(c.kick_user_id("nadie"), None);
+            c.mark_deleted(|m| m.id == "m-2", cx);
+            assert_eq!(c.kick_user_id("ana_prueba").as_deref(), Some("1003"), "los borrados también cuentan");
+        });
+        main.update(cx, |m, _| m.engine.shutdown());
     }
 
     #[test]
