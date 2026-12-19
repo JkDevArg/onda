@@ -7,6 +7,7 @@ use crate::config::KickClient;
 pub mod testing;
 
 pub mod capture;
+pub mod chat;
 pub mod pusher;
 
 /// App de Kick Developer con la que se inicia sesión. Kick exige el secreto.

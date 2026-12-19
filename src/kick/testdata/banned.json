@@ -1,0 +1,1 @@
+{"event": "App\\Events\\UserBannedEvent", "data": "{\"id\": \"b-1\", \"user\": {\"id\": 1002, \"username\": \"Beto_Prueba\", \"slug\": \"beto_prueba\"}, \"banned_by\": {\"id\": 0, \"username\": \"Ana_Prueba\", \"slug\": \"ana_prueba\"}, \"permanent\": false, \"duration\": 10, \"expires_at\": \"2026-12-18T20:10:00+00:00\"}", "channel": "chatrooms.42.v2"}

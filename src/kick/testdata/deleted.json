@@ -1,0 +1,1 @@
+{"event": "App\\Events\\MessageDeletedEvent", "data": "{\"id\": \"d-1\", \"message\": {\"id\": \"m-1\"}, \"aiModerated\": false}", "channel": "chatrooms.42.v2"}
