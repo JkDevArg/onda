@@ -2340,53 +2340,6 @@ impl PreviewView {
         self.rects(cx).into_iter().filter_map(button).collect()
     }
 
-    /// Marca de las fuentes que sólo salen en Twitch: un marco discontinuo y una
-    /// etiqueta. Es de la interfaz: no sale en el directo.
-    fn twitch_marks(&self, cx: &App) -> Vec<AnyElement> {
-        let m = self.main.read(cx);
-        let Some(container) = self.bounds.get() else { return Vec::new() };
-        let purple = rgb(super::TWITCH_PURPLE);
-        let mut marks = Vec::new();
-        for (canvas, rect) in self.rects(cx) {
-            let k = f32::from(rect.size.width) / m.config.canvas_size(canvas).0.max(1) as f32;
-            for source in m.config.active_scene().sources.iter().filter(|s| s.kind.twitch_only()) {
-                let layout = source.layout(canvas);
-                if !layout.visible || layout.w < 1. || layout.h < 1. {
-                    continue;
-                }
-                let origin = rect.origin - container.origin + point(px(layout.x * k), px(layout.y * k));
-                let tag = h_flex()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .gap_1()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded_br(px(4.))
-                    .bg(purple)
-                    .text_color(gpui_kit::white())
-                    .text_xs()
-                    .child(super::twitch_glyph().with_size(px(11.)))
-                    .child(tr("Sólo Twitch", "Twitch only"));
-                marks.push(
-                    div()
-                        .debug_selector(|| "twitch-only".into())
-                        .absolute()
-                        .left(origin.x)
-                        .top(origin.y)
-                        .w(px(layout.w * k))
-                        .h(px(layout.h * k))
-                        .border_1()
-                        .border_dashed()
-                        .border_color(purple)
-                        .child(tag)
-                        .into_any_element(),
-                );
-            }
-        }
-        marks
-    }
-
     /// Lienzo bajo el puntero; fuera de todos, el que se edita (p. ej. al
     /// agarrar un tirador que sobresale del lienzo).
     fn canvas_at(&self, position: Point<Pixels>, cx: &App) -> Canvas {
@@ -2504,7 +2457,6 @@ impl Render for PreviewView {
         let frames: ArrayVec<(Canvas, std::sync::Arc<gpui_kit::RenderImage>), 2> =
             shown.into_iter().filter_map(|c| Some((c, self.preview_image(c, window, cx)?))).collect();
         let hide_chat = self.hide_chat_buttons(cx);
-        let twitch_marks = self.twitch_marks(cx);
         let muted = cx.theme().muted_foreground;
         let foreground = cx.theme().foreground;
 
@@ -2653,7 +2605,6 @@ impl Render for PreviewView {
                         .absolute()
                         .size_full(),
                     )
-                    .children(twitch_marks)
                     .children(hide_chat),
             )
     }

@@ -217,19 +217,17 @@ impl Engine {
         // Sin Enhanced Broadcasting, Twitch emite como cualquier otro destino:
         // con el codificador de su lienzo si cumple los límites de Twitch (H.264
         // y su bitrate máximo) y, si no, con uno propio en H.264 a ese máximo.
-        // Con fuentes que sólo salen en Twitch, también con uno propio: el del
-        // lienzo es el de los demás destinos.
         let reason = format!("{error:#}");
         log::warn!("Twitch Enhanced Broadcasting no disponible: {reason}");
         *self.inner.enhanced.state.lock() = Some(EnhancedState::Fallback(reason));
         let out = &config.output;
         let fits = !out.encoder.is_hevc() && config.canvas_bitrate(Canvas::Main) <= dest.platform.max_bitrate_kbps();
-        let added = if fits && !config.has_twitch_only_sources() {
+        let added = if fits {
             self.add_regular_destination(dest, config)
         } else {
             let plan = fallback_plan(dest, config);
             log::info!(
-                "{}: codificador propio de {} kbps (el lienzo supera su máximo, va en HEVC o hay fuentes sólo para Twitch)",
+                "{}: codificador propio de {} kbps (el lienzo supera su máximo o va en HEVC)",
                 dest.name,
                 plan.total_kbps()
             );
@@ -899,10 +897,10 @@ pub(super) mod tests {
         engine.shutdown();
     }
 
-    /// Con fuentes que sólo salen en Twitch, el respaldo no comparte el
-    /// codificador del lienzo aunque quepa: sólo el suyo recibe esas fuentes.
+    /// Las alertas de Twitch van en la imagen común: con ellas, el respaldo
+    /// comparte el codificador del lienzo si cabe, como sin ellas.
     #[test]
-    fn fallback_keeps_its_own_encoder_for_twitch_only_sources() {
+    fn fallback_shares_the_canvas_encoder_with_alerts() {
         let mut config = stream_config();
         config.output.video_bitrate_kbps = 4_000;
         let canvas = (config.video.width, config.video.height);
@@ -921,12 +919,8 @@ pub(super) mod tests {
         {
             let guard = engine.inner.session.lock();
             let session = guard.as_ref().unwrap();
-            assert!(session.pipelines[0].is_none(), "no comparte el codificador del lienzo");
-            let tracks = &session.enhanced.as_ref().expect("codificador propio").tracks;
-            assert_eq!(tracks.iter().map(|t| t.kbps).collect::<Vec<_>>(), [4_000]);
-            let [main, _] = session.canvas_encoders();
-            let (encoders, _) = main.expect("lienzo principal");
-            assert!(encoders.iter().all(|(_, _, twitch)| *twitch), "su codificador recibe las capas de Twitch");
+            assert!(session.pipelines[0].is_some(), "comparte el codificador del lienzo");
+            assert!(session.enhanced.is_none(), "sin codificador propio");
         }
         assert_eq!(String::from_utf8(rx.recv_timeout(Duration::from_secs(10)).expect("publish").payload).unwrap(), "live_plain");
         engine.stop_stream();

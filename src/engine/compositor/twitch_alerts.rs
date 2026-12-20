@@ -77,6 +77,7 @@ impl Compositor {
     }
 
     /// Hay una alerta que pintar (o que se está yendo).
+    #[cfg(test)]
     pub fn shows_twitch_alert(&self) -> bool {
         self.alert.shown(self.clock).is_some()
     }

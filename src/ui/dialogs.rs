@@ -4,7 +4,7 @@ use super::main_view::{Devices, MainView};
 use super::{AppIcon, palette, parse_hex_color};
 use crate::config::{
     BROWSER_FPS, BrowserSource, COUNTDOWN_MAX_SECS, ChatBackground, ChatFeed, ChatPlatforms, ChatPreset, Countdown,
-    CountdownFont, CountdownFormat, CountdownState, CountdownWeight, Crop, Effects, Mask, Platform, SourceKind,
+    CountdownFont, CountdownFormat, CountdownState, CountdownWeight, Crop, Effects, Mask, SourceKind,
     TwitchAlertStyle, now_ms,
 };
 use crate::engine::devices::{self, DeviceInfo, DisplayInfo};
@@ -936,18 +936,11 @@ impl SourceEditor {
         let muted = app.theme().muted_foreground;
         let unit = |label: &'static str| div().text_xs().text_color(muted).child(label);
         let main = self.main.upgrade();
-        let twitch = main.as_ref().and_then(|m| m.read(app).config.primary_destination(Platform::Twitch).cloned());
-        // Sin codificador propio, Twitch recibe la misma señal que los demás.
-        let warning = match &twitch {
-            None => Some(tr("Añade un destino de Twitch en Ajustes → Emisión.", "Add a Twitch destination in Settings → Stream.")),
-            Some(dest) if !dest.enhanced => {
-                Some(tr(
-                    "Activa Enhanced Broadcasting en el destino de Twitch: sin él, Twitch comparte la señal con los demás destinos y la alerta no llega.",
-                    "Turn on Enhanced Broadcasting in the Twitch destination: without it, Twitch shares the same feed as the other destinations and the alert never reaches it.",
-                ))
-            }
-            Some(_) => None,
-        };
+        // Las alertas llegan del chat de Twitch: sin la cuenta conectada no hay ninguna.
+        let connected = main.as_ref().is_some_and(|m| m.read(app).twitch.read(app).user.is_some());
+        let warning = (!connected).then(|| {
+            tr("Conecta Twitch en Ajustes → Emisión: las alertas llegan de su chat.", "Connect Twitch in Settings → Stream: alerts come from its chat.")
+        });
         let editor = cx.entity().downgrade();
         let font = picker("alert-font", CountdownFont::ALL.map(|v| (v.label(), v)).to_vec(), style.font, move |font, _, cx| {
             editor.update(cx, |this, cx| this.update_alerts(|style| style.font = font, cx)).ok();
@@ -973,8 +966,8 @@ impl SourceEditor {
                     .gap_1()
                     .child(div().text_xs().text_color(muted).child(
                         tr(
-                            "Sólo en la emisión de Twitch. En el preview se ve con un marco morado; el resto de destinos y la grabación no la reciben. Va siempre por encima de las demás fuentes.",
-                            "Only on the Twitch stream. The preview shows it with a purple frame; other destinations and the recording don't get it. It always stays above the other sources.",
+                            "En el directo: la reciben todos los destinos y la grabación. La alerta de prueba sólo se ve aquí. Va siempre por encima de las demás fuentes.",
+                            "On stream: every destination and the recording get it. The test alert only shows here. It always stays above the other sources.",
                         ),
                     ))
                     .when_some(warning, |el, warning| el.child(div().text_xs().text_color(palette::warn()).child(warning))),

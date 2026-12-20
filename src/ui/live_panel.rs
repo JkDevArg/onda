@@ -1258,10 +1258,10 @@ mod tests {
         chat.update(cx, |c, cx| c.test_twitch_alert(cx));
         assert!(shown(cx).expect("prueba").test);
 
-        // En el preview, la fuente va marcada como «Sólo Twitch».
+        // Sale en todos los destinos: el preview ya no la marca como «Sólo Twitch».
         cx.update_window(handle, |_, window, cx| frame(window, cx)).unwrap();
         let mut cx = VisualTestContext::from_window(handle, cx);
-        assert!(cx.debug_bounds("twitch-only").is_some());
+        assert!(cx.debug_bounds("twitch-only").is_none());
         main.update(&mut cx, |m, _| m.engine.shutdown());
     }
 

@@ -143,9 +143,6 @@ const PLATFORM_LOGOS: &[(&str, &[u8])] = &[
     ("onda/platforms/x.svg", include_bytes!("../../resources/platforms/x.svg")),
 ];
 
-/// Morado de Twitch.
-pub const TWITCH_PURPLE: u32 = 0x9146FF;
-
 /// Logo de Twitch de un solo color (el del texto), como los demás iconos: el
 /// contorno con los ojos (el logo a color, como máscara, sale macizo).
 pub fn twitch_glyph() -> Icon {

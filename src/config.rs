@@ -1256,11 +1256,6 @@ pub struct TwitchAlert {
 }
 
 impl SourceKind {
-    /// Sólo sale en la emisión de Twitch (y en el preview, marcada).
-    pub fn twitch_only(&self) -> bool {
-        matches!(self, SourceKind::TwitchAlerts(_))
-    }
-
     /// Las fuentes con contenido propio admiten recorte. El color sólido no tiene
     /// imagen y la cuenta atrás cambia de tamaño según el texto que muestra.
     pub fn supports_crop(&self) -> bool {
@@ -2135,11 +2130,6 @@ impl Config {
                 source.vertical = Some(source.layout(Canvas::Main).mapped(main, vertical));
             }
         }
-    }
-
-    /// Alguna escena tiene fuentes que sólo salen en Twitch.
-    pub fn has_twitch_only_sources(&self) -> bool {
-        self.scenes.iter().flat_map(|s| &s.sources).any(|s| s.kind.twitch_only())
     }
 
     /// Fuente nueva con su disposición por defecto en cada lienzo.
