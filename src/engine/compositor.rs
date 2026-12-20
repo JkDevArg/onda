@@ -21,6 +21,7 @@ use platform::compose::{Composer, DrawLayer, Fence, LayerUniforms, Scratch, Text
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod chat_card;
 mod twitch_alerts;
 
 fn set_nv12(uniforms: &mut LayerUniforms, bt601: bool, video_range: bool) {
@@ -489,7 +490,7 @@ impl Compositor {
                     let mut drawn = false;
                     let image = self.cached(source, ImageDetail::Chat(chat.clone(), wrap), |_| {
                         drawn = true;
-                        text_raster("mensaje del chat")
+                        rasterize_card(&chat_card::chat_card(&chat, style, wrap)?)
                     });
                     // Lo que tarda en dibujarse no se descuenta de su entrada: no la empieza a saltos.
                     if drawn && let Some(since) = &mut self.chat_since {
@@ -753,13 +754,6 @@ impl Compositor {
     pub fn needs_chat_settle(&self) -> bool {
         self.chat_settling || self.alert.settling
     }
-}
-
-/// La tarjeta del chat todavía no se dibuja en Windows (plan aparte: depende del
-/// login de Twitch y YouTube). Hasta entonces la fuente no se dibuja.
-fn text_raster(kind: &'static str) -> Option<PixelBuffer> {
-    super::not_yet_on_windows(kind, "la tarjeta del chat llega en un plan aparte");
-    None
 }
 
 // ---------- Textos con DirectWrite ----------
@@ -1564,10 +1558,9 @@ mod chat_tests {
         assert!(wrap_lines("   ", 50.0, measure).is_empty());
     }
 
-    /// Sin la tarjeta (fase 2) el mensaje no se pinta, pero su animación sigue
-    /// el mismo reloj: entra, reposa y sale.
+    /// La tarjeta del mensaje entra, reposa y sale con el reloj del compositor.
     #[test]
-    fn chat_animation_follows_the_clock_without_a_card() {
+    fn chat_animation_follows_the_clock() {
         let mut comp = Compositor::new(GpuResources::prepare().expect("GPU"));
         comp.set_canvas(1920, 1080);
         let mut scene = Scene::new("Chat");
@@ -1576,7 +1569,7 @@ mod chat_tests {
         let chat = ChatHighlight { name: "midu".into(), color: 0xFFD600, text: "Hola".into(), ..Default::default() };
         comp.retain_sources(&keep, Some(Arc::new(chat)));
         assert!(comp.animating() && comp.needs_chat_settle());
-        assert!(comp.compose(&scene, |_| None).is_empty(), "sin DirectWrite no hay tarjeta");
+        assert_eq!(comp.compose(&scene, |_| None).len(), 2, "sombra y tarjeta");
         comp.clock = comp.chat_since.unwrap() + CHAT_ENTRANCE;
         assert!(!comp.animating());
         comp.compose(&scene, |_| None);
