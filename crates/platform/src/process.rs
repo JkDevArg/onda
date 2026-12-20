@@ -11,7 +11,7 @@ use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::Threading::{
     AvSetMmThreadCharacteristicsW, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentProcess,
-    GetCurrentThread, GetProcessTimes, INFINITE, SetThreadPriority, SetWaitableTimer, THREAD_PRIORITY,
+    GetCurrentThread, GetProcessTimes, GetThreadTimes, INFINITE, SetThreadPriority, SetWaitableTimer, THREAD_PRIORITY,
     THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST, TIMER_ALL_ACCESS,
     WaitForSingleObject,
 };
@@ -126,6 +126,19 @@ pub fn cpu_time_secs() -> f64 {
         return 0.0;
     }
     filetime_secs(kernel) + filetime_secs(user)
+}
+
+/// Tiempo de CPU (usuario + núcleo) que lleva consumido el hilo actual. Comparado
+/// con el tiempo de reloj dice si el hilo trabajaba o esperaba. `ZERO` si falla.
+pub fn thread_cpu_time() -> Duration {
+    let (mut creation, mut exit, mut kernel, mut user) = Default::default();
+    // SAFETY: pseudo-handle del hilo actual y punteros a variables locales.
+    let ok = unsafe { GetThreadTimes(GetCurrentThread(), &mut creation, &mut exit, &mut kernel, &mut user) };
+    if ok.is_err() {
+        return Duration::ZERO;
+    }
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Duration::from_nanos((ticks(kernel) + ticks(user)).saturating_mul(100))
 }
 
 /// Memoria privada comprometida del proceso, en bytes.
@@ -283,6 +296,22 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         spawn_detached("onda-test-ok", move || tx.send(42).unwrap());
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 42);
+    }
+
+    #[test]
+    fn thread_cpu_time_grows_with_work_not_with_sleep() {
+        let before = thread_cpu_time();
+        let start = Instant::now();
+        let mut x = 0u64;
+        while start.elapsed() < Duration::from_millis(200) {
+            x = std::hint::black_box(x.wrapping_add(1));
+        }
+        let worked = thread_cpu_time() - before;
+        assert!(worked >= Duration::from_millis(100), "trabajo: {worked:?}");
+        let before = thread_cpu_time();
+        std::thread::sleep(Duration::from_millis(200));
+        let slept = thread_cpu_time().saturating_sub(before);
+        assert!(slept < Duration::from_millis(40), "durmiendo: {slept:?}");
     }
 
     #[test]
