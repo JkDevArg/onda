@@ -32,6 +32,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 mod enhanced_session;
+mod hitch;
 
 #[cfg(test)]
 pub(crate) use enhanced_session::tests::fake_server;
