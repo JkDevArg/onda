@@ -58,8 +58,7 @@ pub(super) struct Shared {
 }
 
 /// Codificadores que alimenta cada lienzo, con cada cuántos frames y si son de
-/// Twitch (reciben también las fuentes que sólo salen en Twitch), y el tamaño al
-/// que se compone.
+/// Twitch (hoy reciben la misma imagen que los demás), y el tamaño al que se compone.
 pub(super) type CanvasEncoders = [Option<(Vec<(Arc<VideoEncoder>, u32, bool)>, (u32, u32))>; 2];
 
 impl Enhanced {

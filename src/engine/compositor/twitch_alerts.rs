@@ -169,7 +169,9 @@ fn alert_card(alert: &TwitchAlert, style: &TwitchAlertStyle, max_width: f32) -> 
     let (beside, below) = ((size * 0.45).round(), (size * 0.4).round());
     let text_size = size * 0.72;
     let text_font = alert_font(style.font, text_size, 500);
-    let name = Block::new(alert.name.trim(), alert_font(style.font, size, 700), style.rgb)?;
+    // Twitch a veces no manda el nombre: la alerta sale igual.
+    let name = Some(alert.name.trim()).filter(|name| !name.is_empty()).unwrap_or(crate::i18n::tr("Anónimo", "Anonymous"));
+    let name_block = Block::new(name, alert_font(style.font, size, 700), style.rgb)?;
     let icon = match alert.event {
         TwitchAlertEvent::Subscription | TwitchAlertEvent::Resubscription => "⭐",
         TwitchAlertEvent::Gift => "🎁",
@@ -178,8 +180,8 @@ fn alert_card(alert: &TwitchAlert, style: &TwitchAlertStyle, max_width: f32) -> 
         .filter(|title| !title.is_empty())
         .and_then(|title| Block::new(&format!("{icon} {title}"), alert_font(style.font, size * 0.62, 600), style.rgb));
     let (title_w, title_h) = title.as_ref().map_or((0.0, 0.0), |t| (t.w, t.h));
-    let header_h = avatar.max(name.h + title_h);
-    let header_w = avatar + beside + name.w.max(title_w);
+    let header_h = avatar.max(name_block.h + title_h);
+    let header_w = avatar + beside + name_block.w.max(title_w);
     let (text, emotes) = if style.message { rich_text(&alert.text, &alert.emotes) } else { Default::default() };
     let inner = (max_width - pad_x * 2.0).max(size * 4.0);
     let lines = chat_lines(&text, text_size, inner, |word| Block::new(word, text_font, style.rgb));
@@ -198,7 +200,7 @@ fn alert_card(alert: &TwitchAlert, style: &TwitchAlertStyle, max_width: f32) -> 
             card.images.push(CardImage { bytes, x: pad_x, y: circle_top, w: avatar, h: avatar, radius: avatar / 2.0 })
         }
         None => {
-            let initial = chat_initial(&alert.name)
+            let initial = chat_initial(name)
                 .and_then(|letter| Block::new(&letter, alert_font(CountdownFont::System, size * 0.95, 700), CHAT_BACKGROUND));
             if let Some(letter) = initial {
                 let (x, y) = (pad_x + ((avatar - letter.w) / 2.0).round(), circle_top + ((avatar - letter.h) / 2.0).round());
@@ -208,9 +210,9 @@ fn alert_card(alert: &TwitchAlert, style: &TwitchAlertStyle, max_width: f32) -> 
     }
     // Nombre y título, juntos y centrados junto al círculo.
     let left = pad_x + avatar + beside;
-    let top = pad_y + ((header_h - name.h - title_h) / 2.0).round();
-    let name_h = name.h;
-    card.texts.push(name.at(left, top));
+    let top = pad_y + ((header_h - name_block.h - title_h) / 2.0).round();
+    let name_h = name_block.h;
+    card.texts.push(name_block.at(left, top));
     if let Some(title) = title {
         card.texts.push(title.at(left, top + name_h));
     }
@@ -369,11 +371,13 @@ mod tests {
         assert_eq!(card.images[0].radius * 2.0, card.images[0].w, "en círculo");
         let broken = TwitchAlert { avatar: Some(Arc::from(&b"nope"[..])), ..(*alert(1)).clone() };
         assert_eq!(alert_texts(&broken, &style).first().map(String::as_str), Some("M"));
-        // Un nombre sin letras usa su primer carácter; uno vacío no tiene tarjeta.
+        // Un nombre sin letras usa su primer carácter.
         let symbols = TwitchAlert { name: "__".into(), ..(*alert(1)).clone() };
         assert_eq!(alert_texts(&symbols, &style).first().map(String::as_str), Some("_"));
+        // Sin nombre (Twitch a veces no lo manda), la alerta sale igual, como anónima.
         let empty = TwitchAlert { name: "  ".into(), ..(*alert(1)).clone() };
-        assert!(alert_card(&empty, &style, 800.0).is_none());
+        let texts = alert_texts(&empty, &style);
+        assert!(texts.iter().any(|t| t == crate::i18n::tr("Anónimo", "Anonymous")), "{texts:?}");
     }
 
     #[test]

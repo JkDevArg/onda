@@ -634,8 +634,8 @@ impl Engine {
         self.inner.scene_version.fetch_add(1, Ordering::Release);
     }
 
-    /// Muestra (o quita) una alerta en las fuentes «Alertas de Twitch»: sólo la
-    /// reciben los codificadores de Twitch (y el preview).
+    /// Muestra (o quita) una alerta en las fuentes «Alertas de Twitch»: va en la
+    /// imagen común (todos los destinos y la grabación); la de prueba, sólo en el preview.
     pub fn set_twitch_alert(&self, alert: Option<crate::config::TwitchAlert>) {
         *self.inner.twitch_alert.lock() = alert.map(Arc::new);
         self.inner.scene_version.fetch_add(1, Ordering::Release);
@@ -1828,8 +1828,8 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
         *inner.renderer.lock() = comps[0].renderer();
     }
     let mut outputs: [Option<PixelBuffer>; 2] = [None, None];
-    // La salida con las capas que sólo van a Twitch encima, y si es sólo para el
-    // preview (una prueba). Sin alerta a la vista, `None`.
+    // La salida con la alerta de prueba encima, y si es sólo para el preview
+    // (hoy siempre: nunca se codifica). Sin prueba a la vista, `None`.
     let mut twitch_outputs: [Option<(PixelBuffer, bool)>; 2] = [None, None];
     let mut next = Instant::now();
     let mut last_started = None;
