@@ -1317,7 +1317,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    #[ignore = "fase 2: la X del chat necesita la tarjeta del chat, que se dibuja con DirectWrite"]
     fn zooms_the_chat_and_hides_the_message_from_the_preview(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);

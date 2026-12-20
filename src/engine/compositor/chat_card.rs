@@ -62,7 +62,6 @@ pub(super) fn chat_card(chat: &ChatHighlight, style: &ChatOverlayStyle, max_widt
     card.finish()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +108,9 @@ mod tests {
         assert_eq!(photo.images.len(), 1);
         assert_eq!((photo.images[0].w, photo.images[0].h), (side, side));
         assert_eq!(texts(&photo), ["ana", "Hola"]);
+        let unreadable = card(&ChatHighlight { avatar: Some(Arc::from(&b"no es una imagen"[..])), ..base() });
+        assert_eq!(texts(&unreadable), ["A", "ana", "Hola"], "foto ilegible: la inicial");
+        assert!(unreadable.images.is_empty());
     }
 
     #[test]
