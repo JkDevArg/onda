@@ -79,6 +79,26 @@ cortó. La causa no está identificada. Las hipótesis son una espera del driver
 de la captura de pantalla o del planificador de Windows. Para cerrarlo hace falta
 registrar qué esperaba el compositor cuando un tick llega más de 100 ms tarde.
 
+**Aviso de tirón.** Desde ahora el compositor mide siempre cuánto dura cada etapa y, cuando
+una imagen llega más de 100 ms tarde, escribe una sola línea de aviso en el registro:
+
+```text
+tirón: la imagen llegó 182 ms tarde (6 saltadas); se fue en esperar a la GPU 176 ms; el hilo esperaba (CPU 2 ms de 213 ms); armar 4, GPU 176, vista previa 1, codificar 1, leer escena 0, dormir de más 0, otros 1 ms
+```
+
+- **Ventana:** desde la imagen anterior hasta este despertar, con el trabajo de la imagen
+  anterior y el descanso que vino después.
+- **Etapas:** *armar* compone y envía a la GPU; *GPU* espera a que termine; *vista previa*
+  la publica; *codificar* entrega la imagen a los codificadores; *leer escena* toma la escena
+  y los ajustes (con sus cerrojos); *dormir de más* es lo que el descanso pasó de lo pedido;
+  *otros* es el tiempo fuera de las etapas medidas.
+- **«Esperaba» o «trabajaba»:** compara la CPU del hilo con la ventana. «Esperaba» con la
+  GPU arriba apunta al driver; con *dormir de más* arriba, al planificador de Windows.
+- **Límite:** como mucho un aviso cada 10 s; el siguiente dice cuántos se callaron.
+
+`ONDA_FRAME_TIMINGS=1` sigue escribiendo una línea por imagen, ahora con la espera a la GPU
+aparte: `escena= armar= gpu= preview= envío_vt= otros= total= margen=`.
+
 ## Vista previa compartida (Task 13)
 
 La ventana pinta el preview desde una textura compartida en la GPU: un ring de 3 texturas

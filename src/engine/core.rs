@@ -363,6 +363,12 @@ struct Inner {
     /// Instante real en que el compositor empezó cada frame (para medir el jitter).
     #[cfg(test)]
     tick_wakes: Mutex<Vec<Instant>>,
+    /// Detiene una etapa del compositor una vez (para probar el aviso de tirón).
+    #[cfg(test)]
+    stall: Mutex<Option<(hitch::Stage, Duration)>>,
+    /// Avisos de tirón que escribió el compositor.
+    #[cfg(test)]
+    hitch_reports: Mutex<Vec<hitch::HitchReport>>,
     running: AtomicBool,
     cpu: Mutex<CpuSampler>,
     gpu: Mutex<GpuSampler>,
@@ -577,6 +583,10 @@ impl Engine {
             frames_lagged: AtomicU64::new(0),
             #[cfg(test)]
             tick_wakes: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            stall: Mutex::new(None),
+            #[cfg(test)]
+            hitch_reports: Mutex::new(Vec::new()),
             running: AtomicBool::new(true),
             cpu: Mutex::new(CpuSampler::default()),
             gpu: Mutex::new(GpuSampler::default()),
@@ -1773,12 +1783,34 @@ fn lcm(a: u64, b: u64) -> u64 {
     (a / gcd(a, b).max(1)).saturating_mul(b)
 }
 
-fn time_stage<T>(enabled: bool, elapsed: &mut Duration, work: impl FnOnce() -> T) -> T {
-    let Some(start) = enabled.then(Instant::now) else { return work() };
-    let result = work();
-    *elapsed += start.elapsed();
-    result
+/// Como mucho un aviso de tirón cada tanto. En las pruebas, todos: el límite lo
+/// prueba `hitch` y la prueba del motor necesita varios avisos seguidos.
+#[cfg(not(test))]
+const HITCH_REPORT_GAP: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const HITCH_REPORT_GAP: Duration = Duration::ZERO;
+
+/// En las pruebas, detiene `stage` una vez si se pidió en `Inner::stall`.
+#[cfg(test)]
+fn stall(inner: &Inner, stage: hitch::Stage) {
+    let wanted = {
+        let mut stall = inner.stall.lock();
+        match *stall {
+            Some((stalled, pause)) if stalled == stage => {
+                *stall = None;
+                Some(pause)
+            }
+            _ => None,
+        }
+    };
+    if let Some(pause) = wanted {
+        std::thread::sleep(pause);
+    }
 }
+
+#[cfg(not(test))]
+#[inline(always)]
+fn stall(_: &Inner, _: hitch::Stage) {}
 
 /// Indica a macOS que la sesión tiene plazos de audio/vídeo también cuando
 /// la ventana pasa al fondo. Impide el reposo por inactividad mientras haya
@@ -1804,6 +1836,7 @@ impl LiveActivity {
 }
 
 fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
+    use hitch::{Stage, Stages};
     // Cada frame tiene plazo: MMCSS "Games" para que el hilo despierte a tiempo
     // con el sistema cargado. El `sleep` de std ya usa en Windows un temporizador
     // de alta resolución (medido en `compositor_tick_jitter_60fps`).
@@ -1852,13 +1885,16 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
     let mut next_adapt = Instant::now();
     let mut render_failures = 0u64;
     let profile = super::frame_timings_enabled();
+    // Siempre activo: anota cuánto dura cada etapa y avisa cuando una imagen llega tarde.
+    let mut watch = hitch::HitchWatch::new(HITCH_REPORT_GAP);
 
     loop {
+        let top = Instant::now();
         let Some(inner) = weak.upgrade() else { break };
         if !inner.running.load(Ordering::Relaxed) {
             break;
         }
-        let begin = profile.then(Instant::now);
+        stall(&inner, Stage::Scene);
         let video = inner.video.lock().clone();
         let vertical = *inner.vertical.lock();
         let session = inner.render_session.lock().clone();
@@ -1905,6 +1941,7 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
             std::thread::sleep(Duration::from_millis(100));
             next = Instant::now();
             previous_tick = None;
+            watch.reset();
             continue;
         }
 
@@ -1914,18 +1951,28 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
         if started.is_some() && started != last_started {
             next = now;
             previous_tick = None;
+            watch.reset();
             frame_index = 0;
             fps_window = now;
             fps_frames = 0;
         }
         last_started = started;
+        let mut reading = Stages::default();
+        reading.add(Stage::Scene, now.saturating_duration_since(top));
+        watch.add(&reading);
         if next > now {
             drop(inner);
-            std::thread::sleep(next - now);
+            let asked = next - now;
+            std::thread::sleep(asked);
+            #[cfg(test)]
+            if let Some(inner) = weak.upgrade() {
+                stall(&inner, Stage::Oversleep);
+            }
+            watch.add_sleep(asked, now.elapsed());
             continue;
         }
         let (index, tick, following) = super::sys::video_ticks(now, fps);
-        next = following;
+        let planned = std::mem::replace(&mut next, following);
         if started.is_some_and(|start| tick < start) {
             continue;
         }
@@ -1935,6 +1982,12 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
         };
         if skipped > 0 {
             inner.frames_lagged.fetch_add(skipped, Ordering::Relaxed);
+        }
+        let late = now.saturating_duration_since(planned);
+        if let Some(report) = watch.tick(now, platform::process::thread_cpu_time(), late, skipped) {
+            log::warn!("{report}");
+            #[cfg(test)]
+            inner.hitch_reports.lock().push(report);
         }
         #[cfg(test)]
         inner.tick_wakes.lock().push(now);
@@ -1998,9 +2051,8 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
         }
         let mut new_preview: [Option<PixelBuffer>; 2] = [None, None];
 
-        let mut program = Duration::ZERO;
-        let mut preview = Duration::ZERO;
-        let mut submit = Duration::ZERO;
+        let mut frame = Stages::default();
+        frame.add(Stage::Scene, now.elapsed());
 
         // Sin este pool, los objetos autoliberados de CoreImage (y con ellos los
         // frames que referencian) se acumularían para siempre en este hilo.
@@ -2070,7 +2122,8 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
                             twitch_outputs[i] = None;
                             // Con la alerta de prueba, el preview sale de la copia que la lleva.
                             let scaled = (wants_preview && !comp.shows_test_alert()).then_some(preview_size[i]);
-                            let enqueued = time_stage(profile, &mut program, || {
+                            let enqueued = frame.time(Stage::Compose, || {
+                                stall(&inner, Stage::Compose);
                                 submit_scene(comp, shown, from, wall_ms, Target::Program, scaled)
                             });
                             submitted[i] = match enqueued {
@@ -2082,7 +2135,7 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
                         } else if wants_preview && let Some(out) = shown_output(&twitch_outputs[i], &outputs[i]) {
                             let (w, h) = preview_size[i];
                             let layer = comp.full_layer(out.clone(), 1.0);
-                            if let Some(pending) = time_stage(profile, &mut preview, || {
+                            if let Some(pending) = frame.time(Stage::Compose, || {
                                 comp.submit_frame(&[layer], Target::Preview(w, h), None)
                             }) {
                                 submitted[i] = Submitted::PreviewOnly(pending);
@@ -2092,7 +2145,8 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
                         outputs[i] = None;
                         twitch_outputs[i] = None;
                         let target = Target::Preview(preview_size[i].0, preview_size[i].1);
-                        if let Some((pending, _)) = time_stage(profile, &mut preview, || {
+                        if let Some((pending, _)) = frame.time(Stage::Compose, || {
+                            stall(&inner, Stage::Compose);
                             submit_scene(comp, shown, from, wall_ms, target, None)
                         }) {
                             submitted[i] = Submitted::PreviewOnly(pending);
@@ -2114,10 +2168,14 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
                 match sub {
                     Submitted::None => {}
                     Submitted::Program { pending, fallback_layers, wants_preview } => {
-                        let completed = time_stage(profile, &mut program, || comp.complete_render(pending))
+                        let completed = frame
+                            .time(Stage::GpuWait, || {
+                                stall(&inner, Stage::GpuWait);
+                                comp.complete_render(pending)
+                            })
                             .or_else(|| {
                                 fallback_layers.and_then(|layers| {
-                                    time_stage(profile, &mut program, || {
+                                    frame.time(Stage::Compose, || {
                                         comp.render(&layers, Target::Program).map(|f| (f, None))
                                     })
                                 })
@@ -2142,7 +2200,7 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
                             layers.push(comp.full_layer(out.clone(), 1.0));
                             layers.extend(twitch.layers);
                             let scaled = wants_preview.then_some(preview_size[i]);
-                            let variant = time_stage(profile, &mut program, || {
+                            let variant = frame.time(Stage::Compose, || {
                                 comp.render_frame(&layers, Target::Program, scaled)
                             });
                             if let Some((variant, scaled)) = variant {
@@ -2152,7 +2210,7 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
                         }
                         if wants_preview && new_preview[i].is_none() && let Some(out) = shown_output(&twitch_outputs[i], &outputs[i]) {
                             let (w, h) = preview_size[i];
-                            new_preview[i] = time_stage(profile, &mut preview, || comp.render_preview_from_output(out, w, h));
+                            new_preview[i] = frame.time(Stage::Preview, || comp.render_preview_from_output(out, w, h));
                         }
                     }
                     Submitted::ProgramFailed { wants_preview } => {
@@ -2163,11 +2221,12 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
                         comp.take_twitch_layers();
                         if wants_preview && let Some(out) = shown_output(&twitch_outputs[i], &outputs[i]) {
                             let (w, h) = preview_size[i];
-                            new_preview[i] = time_stage(profile, &mut preview, || comp.render_preview_from_output(out, w, h));
+                            new_preview[i] = frame.time(Stage::Preview, || comp.render_preview_from_output(out, w, h));
                         }
                     }
                     Submitted::PreviewOnly(pending) => {
-                        new_preview[i] = time_stage(profile, &mut preview, || {
+                        new_preview[i] = frame.time(Stage::GpuWait, || {
+                            stall(&inner, Stage::GpuWait);
                             comp.complete_render(pending).map(|(frame, _)| frame)
                         });
                     }
@@ -2179,7 +2238,8 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
                         Some((variant, false)) => variant,
                         _ => out,
                     };
-                    time_stage(profile, &mut submit, || {
+                    frame.time(Stage::Encode, || {
+                        stall(&inner, Stage::Encode);
                         for (encoder, divisor, for_twitch) in encoders {
                             let divisor = (*divisor).max(1) as u64;
                             if frame_index % divisor == 0 {
@@ -2217,18 +2277,20 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
             }
         }
         if preview_removed.contains(&true) || new_preview.iter().any(Option::is_some) {
-            // Con la textura compartida, una copia en la GPU; si no (o si falla
-            // el ring), la lectura a la CPU, fuera del cerrojo (la UI lo toma para pintar).
-            let mut surfaces = [None, None];
-            let images = [0, 1].map(|i| {
-                let preview = new_preview[i].take()?;
-                if shared {
-                    surfaces[i] = publish_shared(&mut rings[i], &preview);
-                    if surfaces[i].is_some() {
-                        return None;
+            frame.time(Stage::Preview, || {
+                stall(&inner, Stage::Preview);
+                // Con la textura compartida, una copia en la GPU; si no (o si falla
+                // el ring), la lectura a la CPU, fuera del cerrojo (la UI lo toma para pintar).
+                let mut surfaces = [None, None];
+                let images = [0, 1].map(|i| {
+                    let preview = new_preview[i].take()?;
+                    if shared {
+                        surfaces[i] = publish_shared(&mut rings[i], &preview);
+                        if surfaces[i].is_some() {
+                            return None;
+                        }
                     }
-                }
-                preview.read_bgra()
+                    preview.read_bgra()
             });
             let mut stored = inner.preview.lock();
             let mut stored_shared = inner.preview_shared.lock();
@@ -2241,6 +2303,7 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
             drop(stored_shared);
             drop(stored);
             let _ = inner.preview_tx.try_send(());
+            });
         }
 
         frame_index += 1;
@@ -2257,16 +2320,19 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
             next_adapt = now + ADAPT_INTERVAL;
             let _ = adapt_tx.try_send(());
         }
-        if let Some(begin) = begin {
+        watch.add(&frame);
+        if profile {
             let end = Instant::now();
-            let total = end.saturating_duration_since(begin);
-            let other = total.saturating_sub(program).saturating_sub(preview).saturating_sub(submit);
+            let total = end.saturating_duration_since(top);
+            let other = total.saturating_sub(frame.total());
             let ms = |d: Duration| d.as_secs_f64() * 1000.0;
             log::info!(
-                "frame live={is_live:?} saltados={skipped} programa={:.2} preview={:.2} envío_vt={:.2} otros={:.2} total={:.2} margen={:.2} ms",
-                ms(program),
-                ms(preview),
-                ms(submit),
+                "frame live={is_live:?} saltados={skipped} escena={:.2} armar={:.2} gpu={:.2} preview={:.2} envío_vt={:.2} otros={:.2} total={:.2} margen={:.2} ms",
+                ms(frame.get(Stage::Scene)),
+                ms(frame.get(Stage::Compose)),
+                ms(frame.get(Stage::GpuWait)),
+                ms(frame.get(Stage::Preview)),
+                ms(frame.get(Stage::Encode)),
                 ms(other),
                 ms(total),
                 ms(interval) - ms(end.saturating_duration_since(tick)),
@@ -2346,6 +2412,61 @@ fn recordings_are_mp4_files_media_foundation_can_read() {
     assert!((1800..=2800).contains(&probe.duration_ms), "{probe:?}");
     assert!(probe.video_frames >= 54, "{probe:?}");
     assert!(probe.has_audio, "{probe:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn hitch_report_names_the_stalled_stage() {
+    use hitch::{HITCH_THRESHOLD, Stage};
+    let files = tempfile::tempdir().unwrap();
+    let mut cfg = Config::default();
+    cfg.audio.mic_enabled = false;
+    cfg.audio.system_enabled = false;
+    cfg.video.width = 1280;
+    cfg.video.height = 720;
+    cfg.video.fps = 30;
+    cfg.output.record_dir = files.path().to_str().unwrap().to_owned();
+    let scene = |rgb| {
+        let mut cfg = cfg.clone();
+        cfg.active_scene_mut().sources = vec![Source::new("Fondo", SourceKind::Color { rgb }, (1280, 720))];
+        cfg.active_scene().clone()
+    };
+    let (engine, _preview) = Engine::new(&cfg);
+    engine.set_scene(&scene(0x3366CC));
+    engine.set_preview_size(Canvas::Main, 320, 180);
+    engine.start_record(&cfg).unwrap();
+    let warmup = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < warmup {
+        engine.preview_seen();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for stage in Stage::ALL {
+        engine.inner.hitch_reports.lock().clear();
+        *engine.inner.stall.lock() = Some((stage, Duration::from_millis(200)));
+        let give_up = Instant::now() + Duration::from_secs(3);
+        let mut rgb = 0x101010;
+        while engine.inner.stall.lock().is_some() && Instant::now() < give_up {
+            // Otro color cada vez: fuerza el re-render, para que se arme y se espere a la GPU.
+            rgb ^= 0x204060;
+            engine.set_scene(&scene(rgb));
+            engine.preview_seen();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(engine.inner.stall.lock().is_none(), "{stage:?}: el bucle no llegó a la etapa");
+        let give_up = Instant::now() + Duration::from_secs(1);
+        while engine.inner.hitch_reports.lock().is_empty() && Instant::now() < give_up {
+            engine.preview_seen();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let reports = engine.inner.hitch_reports.lock().clone();
+        assert!(
+            reports.iter().any(|r| r.dominant == Some(stage) && r.late > HITCH_THRESHOLD),
+            "{stage:?}: {reports:?}"
+        );
+    }
+    engine.stop_record();
+    engine.wait_for_outputs();
+    engine.shutdown();
 }
 
 #[cfg(test)]
