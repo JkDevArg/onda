@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Texto con DirectWrite y Direct2D: mide líneas y pinta «tarjetas» (rellenos
-//! redondeados con textos encima) en un bitmap WIC en memoria, BGRA
+//! redondeados, imágenes y textos encima) en un bitmap WIC en memoria, BGRA
 //! premultiplicado. Es el papel del `CGContext` de la versión de macOS: el texto
 //! cambia poco y el compositor guarda el resultado en su caché, así que no hace
 //! falta pintarlo en la GPU ni competir con el compositor por el dispositivo.
@@ -21,12 +21,15 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapCacheOnLoad,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameDecode, IWICImagingFactory,
+    WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut,
+    WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage};
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 /// Lado máximo de una tarjeta, en píxeles.
 const MAX_SIDE: u32 = 16384;
@@ -72,12 +75,27 @@ pub struct TextRun {
     pub y: f32,
 }
 
-/// Lo que se pinta: primero los rellenos, en orden, y encima los textos.
+/// Una imagen (PNG, JPEG, GIF, WebP… lo que lea WIC; de una animada, su primer
+/// cuadro) estirada al rectángulo y recortada a sus esquinas redondeadas: con
+/// `radius` igual a medio lado, un círculo. Si no se puede leer, no se pinta.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardImage {
+    pub bytes: std::sync::Arc<[u8]>,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub radius: f32,
+}
+
+/// Lo que se pinta: primero los rellenos, en orden; encima las imágenes y, por
+/// último, los textos.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub width: u32,
     pub height: u32,
     pub fills: Vec<Fill>,
+    pub images: Vec<CardImage>,
     pub texts: Vec<TextRun>,
 }
 
@@ -199,6 +217,57 @@ fn color(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
     }
 }
 
+/// Primer cuadro de una imagen en memoria.
+fn decode(factories: &Factories, bytes: &[u8]) -> Option<IWICBitmapFrameDecode> {
+    if bytes.is_empty() {
+        return None;
+    }
+    // SAFETY: el stream lee de `bytes`, que vive más que el decodificador: este
+    // sólo se usa dentro de las llamadas de quien lo pide, con `bytes` prestado.
+    unsafe {
+        let stream = factories.wic.CreateStream().ok()?;
+        stream.InitializeFromMemory(bytes).ok()?;
+        let decoder = factories.wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        decoder.GetFrame(0).ok()
+    }
+}
+
+/// Ancho y alto de una imagen en memoria; `None` si WIC no la puede leer.
+pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let frame = decode(factories()?, bytes)?;
+    let (mut w, mut h) = (0, 0);
+    // SAFETY: punteros de salida locales.
+    unsafe { frame.GetSize(&mut w, &mut h) }.ok()?;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Pinta `image` en `target`: escalada con WIC (Fant, la de más calidad al
+/// reducir) a su tamaño final y rellenando su rectángulo redondeado.
+fn draw_image(factories: &Factories, target: &ID2D1RenderTarget, image: &CardImage) -> Option<()> {
+    let (w, h) = (image.w.round(), image.h.round());
+    if !(w >= 1.0 && h >= 1.0 && w <= MAX_SIDE as f32 && h <= MAX_SIDE as f32) || !image.x.is_finite() || !image.y.is_finite() {
+        return None;
+    }
+    let frame = decode(factories, &image.bytes)?;
+    // SAFETY: llamadas COM sobre objetos válidos; `image.bytes` vive durante toda
+    // la función, que es cuando se leen los píxeles (al crear el bitmap de D2D).
+    unsafe {
+        let scaler = factories.wic.CreateBitmapScaler().ok()?;
+        scaler.Initialize(&frame, w as u32, h as u32, WICBitmapInterpolationModeFant).ok()?;
+        let converter = factories.wic.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)
+            .ok()?;
+        let bitmap = target.CreateBitmapFromWicBitmap(&converter, None).ok()?;
+        let brush = target.CreateBitmapBrush(&bitmap, None, None).ok()?;
+        brush.SetTransform(&Matrix3x2::translation(image.x, image.y));
+        let radius = image.radius.clamp(0.0, w.min(h) / 2.0);
+        let rect = D2D_RECT_F { left: image.x, top: image.y, right: image.x + w, bottom: image.y + h };
+        target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &brush);
+    }
+    Some(())
+}
+
 /// Pinta `card` y devuelve sus píxeles BGRA premultiplicados (`width × height × 4`,
 /// fila a fila desde arriba). `None` si algún lado es 0 o pasa de 16384.
 pub fn rasterize(card: &Card) -> Option<Vec<u8>> {
@@ -228,6 +297,9 @@ pub fn rasterize(card: &Card) -> Option<Vec<u8>> {
             let radius = fill.radius.clamp(0.0, fill.w.min(fill.h).max(0.0) / 2.0);
             let rect = D2D_RECT_F { left: fill.x, top: fill.y, right: fill.x + fill.w, bottom: fill.y + fill.h };
             target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &brush);
+        }
+        for image in &card.images {
+            draw_image(factories, &target, image);
         }
         for run in &card.texts {
             let Some(text) = layout(factories, &run.text, &run.font) else { continue };
@@ -286,6 +358,7 @@ mod tests {
             width: 400,
             height: 160,
             fills: Vec::new(),
+            images: Vec::new(),
             texts: vec![TextRun { text: "Onda".into(), font: f, rgb: 0xFFFFFF, x: 0.0, y: 0.0 }],
         };
         let pixels = rasterize(&card).unwrap();
@@ -307,6 +380,7 @@ mod tests {
             width: 40,
             height: 20,
             fills: vec![Fill { x: 0.0, y: 0.0, w: 40.0, h: 20.0, rgb: 0x336699, alpha: 0.5, radius: 4.0 }],
+            images: Vec::new(),
             texts: Vec::new(),
         };
         let pixels = rasterize(&card).unwrap();
@@ -319,10 +393,47 @@ mod tests {
         assert_eq!(alpha(&pixels, 40, 0, 0), 0);
     }
 
+    fn png(w: u32, h: u32, rgba: [u8; 4]) -> std::sync::Arc<[u8]> {
+        let image = image::RgbaImage::from_pixel(w, h, image::Rgba(rgba));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner().into()
+    }
+
+    #[test]
+    fn image_size_reads_png() {
+        assert_eq!(image_size(&png(8, 5, [255, 0, 0, 255])), Some((8, 5)));
+        assert_eq!(image_size(b"nope"), None);
+        assert_eq!(image_size(&[]), None);
+    }
+
+    #[test]
+    fn image_is_clipped_to_a_circle() {
+        let image = CardImage { bytes: png(8, 8, [255, 0, 0, 255]), x: 10.0, y: 10.0, w: 40.0, h: 40.0, radius: 20.0 };
+        let card = Card { width: 60, height: 60, fills: Vec::new(), images: vec![image], texts: Vec::new() };
+        let pixels = rasterize(&card).unwrap();
+        let at = |x: u32, y: u32| &pixels[((y * 60 + x) * 4) as usize..((y * 60 + x) * 4 + 4) as usize];
+        // BGRA: rojo opaco en el centro.
+        let center = at(30, 30);
+        assert!(center[2] > 240 && center[1] < 10 && center[0] < 10 && center[3] > 240, "{center:?}");
+        // La esquina del cuadrado queda fuera del círculo; fuera del rectángulo, nada.
+        assert_eq!(at(11, 11)[3], 0);
+        assert_eq!(at(5, 30)[3], 0);
+    }
+
+    #[test]
+    fn unreadable_image_is_skipped() {
+        let broken = CardImage { bytes: std::sync::Arc::from(&b"nope"[..]), x: 0.0, y: 0.0, w: 20.0, h: 20.0, radius: 0.0 };
+        let empty = CardImage { bytes: std::sync::Arc::from(&[][..]), ..broken.clone() };
+        let card = Card { width: 20, height: 20, fills: Vec::new(), images: vec![broken, empty], texts: Vec::new() };
+        let pixels = rasterize(&card).expect("la tarjeta se dibuja igual");
+        assert!(pixels.chunks_exact(4).all(|p| p[3] == 0));
+    }
+
     #[test]
     fn oversized_or_empty_cards_are_none() {
-        let empty = Card { width: 0, height: 10, fills: Vec::new(), texts: Vec::new() };
-        let huge = Card { width: 20000, height: 10, fills: Vec::new(), texts: Vec::new() };
+        let empty = Card { width: 0, height: 10, fills: Vec::new(), images: Vec::new(), texts: Vec::new() };
+        let huge = Card { width: 20000, height: 10, fills: Vec::new(), images: Vec::new(), texts: Vec::new() };
         assert!(rasterize(&empty).is_none());
         assert!(rasterize(&huge).is_none());
     }
@@ -338,6 +449,7 @@ mod tests {
             width: cw,
             height: ch,
             fills: Vec::new(),
+            images: Vec::new(),
             texts: vec![TextRun { text: "Hola 🎉".into(), font: f, rgb: 0xFFFFFF, x: 0.0, y: 0.0 }],
         };
         let pixels = rasterize(&card).unwrap();

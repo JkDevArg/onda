@@ -4693,6 +4693,7 @@ name = "onda-platform"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "log",
  "windows 0.62.2",
  "windows-core 0.62.2",

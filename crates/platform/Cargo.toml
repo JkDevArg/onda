@@ -21,6 +21,10 @@ windows-core = "0.62.2"
 # `Vector2` de Direct2D (DrawTextLayout); la misma versión que usa `windows`.
 windows-numerics = "0.3.1"
 
+[dev-dependencies]
+# Genera imágenes PNG en las pruebas de las tarjetas; la misma versión que usa la app.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
 [dependencies.windows]
 version = "0.62"
 features = [

@@ -781,7 +781,7 @@ fn text_card(text: &str, size: f32, rgb: u32) -> Option<platform::text::Card> {
     let font = Font { family: Family::System, size: size.clamp(4.0, 2000.0), weight: 700, tabular: false };
     let (w, h) = platform::text::measure(text, &font)?;
     let run = TextRun { text: text.to_string(), font, rgb, x: 0.0, y: 0.0 };
-    Some(Card { width: card_side(w)?, height: card_side(h)?, fills: Vec::new(), texts: vec![run] })
+    Some(Card { width: card_side(w)?, height: card_side(h)?, fills: Vec::new(), images: Vec::new(), texts: vec![run] })
 }
 
 /// Fuente de la cuenta atrás, siempre con cifras de ancho fijo.
@@ -817,7 +817,7 @@ fn countdown_card(text: &str, style: &CountdownStyle) -> Option<platform::text::
         Vec::new()
     };
     let run = TextRun { text: text.to_string(), font, rgb: style.rgb, x: pad, y: pad };
-    Some(Card { width: card_side(w)?, height: card_side(h)?, fills, texts: vec![run] })
+    Some(Card { width: card_side(w)?, height: card_side(h)?, fills, images: Vec::new(), texts: vec![run] })
 }
 
 /// Lee y decodifica una imagen de archivo (PNG o JPEG) a un frame BGRA
