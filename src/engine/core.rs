@@ -1742,8 +1742,8 @@ fn publish_shared(
     ring.as_mut()?.publish(preview)
 }
 
-/// En el preview sin emisión, lo que sólo va a Twitch se pinta encima de todo,
-/// como en la copia para Twitch. En la salida de programa se queda en `comp`.
+/// En el preview sin emisión, la alerta de prueba se pinta encima de todo, como
+/// en la copia que lleva durante la emisión. En la salida de programa se queda en `comp`.
 fn on_top_in_preview(comp: &mut Compositor, target: Target, layers: &mut Vec<super::compositor::Layer>) {
     if matches!(target, Target::Preview(..))
         && let Some(twitch) = comp.take_twitch_layers()
@@ -1752,7 +1752,7 @@ fn on_top_in_preview(comp: &mut Compositor, target: Target, layers: &mut Vec<sup
     }
 }
 
-/// La salida que se ve en el preview: la que lleva lo de Twitch, si la hay.
+/// La salida que se ve en el preview: la que lleva la alerta de prueba, si la hay.
 fn shown_output<'a>(twitch: &'a Option<(PixelBuffer, bool)>, out: &'a Option<PixelBuffer>) -> Option<&'a PixelBuffer> {
     twitch.as_ref().map(|(frame, _)| frame).or(out.as_ref())
 }
@@ -2067,8 +2067,8 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
                             // pedir otro IOSurface para que el pool pueda volver a usarlo.
                             outputs[i] = None;
                             twitch_outputs[i] = None;
-                            // Con una alerta de Twitch, el preview sale de la copia que la lleva.
-                            let scaled = (wants_preview && !comp.shows_twitch_alert()).then_some(preview_size[i]);
+                            // Con la alerta de prueba, el preview sale de la copia que la lleva.
+                            let scaled = (wants_preview && !comp.shows_test_alert()).then_some(preview_size[i]);
                             let enqueued = time_stage(profile, &mut program, || {
                                 submit_scene(comp, shown, from, wall_ms, Target::Program, scaled)
                             });
@@ -2130,8 +2130,8 @@ fn compositor_loop(weak: Weak<Inner>, adapt_tx: crossbeam_channel::Sender<()>) {
                                 log::warn!("La composición del lienzo {canvas:?} falló ({render_failures} veces)");
                             }
                         }
-                        // Lo que sólo va a Twitch, encima de la salida común y en otro
-                        // buffer: los demás destinos y la grabación no lo reciben.
+                        // La alerta de prueba, encima de la salida común y en otro
+                        // buffer: sólo la ve el preview, nunca un destino ni la grabación.
                         let twitch = comp.take_twitch_layers();
                         let for_twitch = encoder.as_ref().is_some_and(|(encoders, _)| encoders.iter().any(|e| e.2));
                         if let (Some(twitch), Some(out)) = (twitch, &outputs[i])

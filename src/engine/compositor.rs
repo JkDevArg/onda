@@ -10,8 +10,8 @@
 //! aquí se resuelve la escena en capas y se calculan sus uniformes.
 //!
 //! Las imágenes de archivo se decodifican en otro hilo. El texto, la cuenta
-//! atrás y las tarjetas del chat necesitan DirectWrite (fase 2): mientras tanto
-//! no se dibujan y se avisa una vez en el registro.
+//! atrás y las alertas de Twitch se dibujan con DirectWrite; las tarjetas del
+//! chat todavía no (se avisa una vez en el registro).
 
 use super::sys::{BufferPool, ColorMatrix, PixelBuffer, PixelFormat};
 use crate::config::{
@@ -20,6 +20,8 @@ use crate::config::{
 use platform::compose::{Composer, DrawLayer, Fence, LayerUniforms, Scratch, Texture};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+mod twitch_alerts;
 
 fn set_nv12(uniforms: &mut LayerUniforms, bt601: bool, video_range: bool) {
     uniforms.modes[0] = 2;
@@ -208,6 +210,7 @@ enum ImageDetail {
     Static,
     Countdown { seconds: u64, finished: bool },
     Chat(Arc<ChatHighlight>, f32),
+    TwitchAlert(Arc<TwitchAlert>, f32),
 }
 
 /// Recursos de GPU compartidos por los compositores: el dispositivo Direct3D 11
@@ -263,10 +266,11 @@ pub struct PendingRender {
     preview: Option<PixelBuffer>,
 }
 
-/// Capas que sólo van a Twitch, para ponerlas encima del frame común.
+/// Capas que no van en la imagen común: la alerta de prueba del editor, que el
+/// motor pinta encima del preview.
 pub struct TwitchLayers {
     pub layers: Vec<Layer>,
-    /// Es una prueba del editor: sólo para el preview.
+    /// Sólo para el preview (hoy, siempre).
     pub preview_only: bool,
 }
 
@@ -296,6 +300,10 @@ pub struct Compositor {
     chat_settling: bool,
     /// Dónde queda la tarjeta de ese mensaje en el lienzo (x, y, ancho, alto), ya reposada.
     pub chat_rect: Option<(f32, f32, f32, f32)>,
+    /// Alerta de Twitch que se ve y su animación.
+    alert: twitch_alerts::Shown,
+    /// Capas de la alerta de prueba del último `compose` (ver `take_twitch_layers`).
+    twitch_layers: Vec<Layer>,
 }
 
 impl Compositor {
@@ -317,6 +325,8 @@ impl Compositor {
             clock: std::time::Instant::now(),
             chat_settling: false,
             chat_rect: None,
+            alert: Default::default(),
+            twitch_layers: Vec::new(),
         }
     }
 
@@ -418,14 +428,17 @@ impl Compositor {
     ) -> Vec<Layer> {
         self.seen_loaded_seq = self.cache.borrow().loaded_seq;
         self.chat_rect = None;
+        self.twitch_layers.clear();
         let mut layers = Vec::with_capacity(scene.sources.len());
+        // Las alertas van encima de todo lo demás.
+        let mut on_top = Vec::new();
         for (index, source) in scene.sources.iter().enumerate() {
             if !source.visible || source.w < 1.0 || source.h < 1.0 || source.opacity <= 0.001 {
                 continue;
             }
             let frame = match &source.kind {
-                SourceKind::TwitchAlerts(_) => {
-                    super::not_yet_on_windows("alertas de Twitch", "se dibujan con DirectWrite en la fase 2");
+                SourceKind::TwitchAlerts(style) => {
+                    self.compose_twitch_alerts(source, style, &mut on_top);
                     continue;
                 }
                 SourceKind::ChatFeed(_) => {
@@ -595,8 +608,10 @@ impl Compositor {
                 fx: LayerFx { person, shape: shaped.then_some(shape), shadow: None },
             });
         }
+        layers.append(&mut on_top);
         // Con la animación acabada, esto ya es su estado final.
         self.chat_settling &= self.chat_animating();
+        self.alert.settling &= self.alert.animating(self.clock);
         layers
     }
 
@@ -610,10 +625,13 @@ impl Compositor {
             if let Some(hit) = entries.iter().find(|e| e.kind == source.kind && e.detail == detail) {
                 return hit.raster.clone();
             }
-            // Sólo el chat tiene dos variantes simultáneas (ancho por lienzo).
+            // Sólo el chat y las alertas tienen dos variantes simultáneas (ancho por lienzo).
             // Suelta el mensaje o el segundo de la cuenta atrás anterior antes de rasterizar el nuevo.
             entries.retain(|e| match (&e.detail, &detail) {
                 (ImageDetail::Chat(old, _), ImageDetail::Chat(new, _)) => old == new && e.kind == source.kind,
+                (ImageDetail::TwitchAlert(old, _), ImageDetail::TwitchAlert(new, _)) => {
+                    old == new && e.kind == source.kind
+                }
                 _ => false,
             });
             if entries.len() == 2 {
@@ -715,7 +733,7 @@ impl Compositor {
     /// El mensaje del chat sigue entrando o saliendo: hay que componer cada
     /// frame aunque no cambie nada más.
     pub fn animating(&self) -> bool {
-        self.chat_animating()
+        self.chat_animating() || self.alert.animating(self.clock)
     }
 
     fn chat_animating(&self) -> bool {
@@ -733,24 +751,7 @@ impl Compositor {
 
     /// Sigue pendiente de componer el estado final reposado (dentro o fuera del todo).
     pub fn needs_chat_settle(&self) -> bool {
-        self.chat_settling
-    }
-
-    /// Muestra (o quita) una alerta en las fuentes «Alertas de Twitch» (fase 2).
-    pub fn set_twitch_alert(&mut self, alert: Option<Arc<TwitchAlert>>) {
-        if alert.is_some() {
-            super::not_yet_on_windows("alertas de Twitch", "se dibujan con DirectWrite en la fase 2");
-        }
-    }
-
-    /// Las capas de Twitch del último `compose` (y las olvida).
-    pub fn take_twitch_layers(&mut self) -> Option<TwitchLayers> {
-        None
-    }
-
-    /// Hay una alerta que pintar (o que se está yendo).
-    pub fn shows_twitch_alert(&self) -> bool {
-        false
+        self.chat_settling || self.alert.settling
     }
 }
 
@@ -1228,7 +1229,6 @@ pub fn countdown_size(countdown: &Countdown) -> Option<(f32, f32)> {
 /// más largas que una línea se parten por caracteres. Busca cada corte por
 /// bisección: medir texto es lo que más cuesta, y un enlace o un mensaje de spam
 /// de cientos de caracteres no puede costar una medida por carácter.
-#[allow(dead_code)] // la usa la tarjeta del chat con DirectWrite (fase 2)
 fn wrap_lines(text: &str, max: f64, mut measure: impl FnMut(&str) -> f64) -> Vec<String> {
     // El mayor `n` de `1..=len` con el que cabe `text(n)`; 0 si no cabe ninguno.
     let mut longest = |len: usize, text: &dyn Fn(usize) -> String| {
@@ -1264,6 +1264,172 @@ fn wrap_lines(text: &str, max: f64, mut measure: impl FnMut(&str) -> f64) -> Vec
         }
     }
     lines
+}
+
+/// Fondo de la tarjeta del chat (y color de la inicial del autor).
+const CHAT_BACKGROUND: u32 = 0x101116;
+
+/// Inicial del autor para su círculo: la primera letra o cifra del nombre (sin
+/// la @ de YouTube), en mayúscula.
+fn chat_initial(name: &str) -> Option<String> {
+    let name = name.trim();
+    let first = name.chars().find(|c| c.is_alphanumeric()).or_else(|| name.chars().next())?;
+    Some(first.to_uppercase().collect())
+}
+
+/// Ocupa en el texto el sitio de un emoji con imagen.
+const EMOTE: char = '\u{FFFC}';
+
+/// Imagen de un emoji: sus bytes y su tamaño; `None` si aún no ha llegado (hueco).
+type EmoteImage = Option<(Arc<[u8]>, (u32, u32))>;
+
+/// El texto del mensaje con `EMOTE` en lugar de cada emoji con imagen, y esas
+/// imágenes en orden. Las que no se pueden leer se quedan como texto; las que aún
+/// no han llegado (sin bytes), como un hueco.
+fn rich_text(message: &str, emotes: &[(std::ops::Range<usize>, Arc<[u8]>)]) -> (String, Vec<EmoteImage>) {
+    let (mut text, mut images, mut at) = (String::new(), Vec::new(), 0);
+    let plain = |part: &str| part.replace(EMOTE, "");
+    for (range, bytes) in emotes {
+        let (Some(before), true) = (message.get(at..range.start), message.is_char_boundary(range.end)) else { continue };
+        if range.end > message.len() || range.end < range.start {
+            continue;
+        }
+        let image = if bytes.is_empty() {
+            None
+        } else {
+            match platform::text::image_size(bytes) {
+                Some(size) => Some((bytes.clone(), size)),
+                None => continue,
+            }
+        };
+        text.push_str(&plain(before));
+        text.push(EMOTE);
+        images.push(image);
+        at = range.end;
+    }
+    text.push_str(&plain(message.get(at..).unwrap_or_default()));
+    (text, images)
+}
+
+/// Un texto medido, listo para colocar en una tarjeta.
+struct Block {
+    text: String,
+    font: platform::text::Font,
+    rgb: u32,
+    w: f32,
+    h: f32,
+}
+
+impl Block {
+    fn new(text: &str, font: platform::text::Font, rgb: u32) -> Option<Self> {
+        let (w, h) = platform::text::measure(text, &font)?;
+        Some(Self { text: text.to_string(), font, rgb, w: w.ceil(), h: h.ceil() })
+    }
+
+    /// Con la esquina superior izquierda de su caja en (`x`, `y`).
+    fn at(self, x: f32, y: f32) -> platform::text::TextRun {
+        platform::text::TextRun { text: self.text, font: self.font, rgb: self.rgb, x, y }
+    }
+}
+
+fn emote_size(size: f32) -> f32 {
+    (size * 1.35).round()
+}
+
+/// Línea de un mensaje: textos y emojis (`None`), cada uno con su x.
+struct ChatCardLine {
+    parts: Vec<(f32, Option<Block>)>,
+    width: f32,
+    height: f32,
+    /// Lado de sus emojis.
+    emote: f32,
+}
+
+/// Reparte el texto de un mensaje (ver `rich_text`) en líneas de como mucho
+/// `max` píxeles, con sus textos (los crea `block`, a tamaño `size`) y emojis
+/// colocados.
+fn chat_lines(text: &str, size: f32, max: f32, block: impl Fn(&str) -> Option<Block>) -> Vec<ChatCardLine> {
+    let (emote, space) = (emote_size(size), (size * 0.28).round());
+    // Reparte una línea en textos y emojis (`None`), cada uno con su x; y su ancho.
+    let place = |line: &str| {
+        let (mut parts, mut x) = (Vec::new(), 0.0);
+        for (i, part) in line.split(EMOTE).enumerate() {
+            if i > 0 {
+                parts.push((x, None));
+                x += emote;
+            }
+            let word = part.trim();
+            if part.starts_with(' ') {
+                x += space;
+            }
+            if let Some(block) = block(word) {
+                let width = block.w;
+                parts.push((x, Some(block)));
+                x += width;
+                if part.ends_with(' ') {
+                    x += space;
+                }
+            }
+        }
+        (parts, x)
+    };
+    wrap_lines(text, f64::from(max), |line| f64::from(place(line).1))
+        .iter()
+        .map(|line| {
+            let (parts, width) = place(line);
+            let height = parts.iter().map(|(_, part)| part.as_ref().map_or(emote, |b| b.h)).fold(0.0, f32::max);
+            ChatCardLine { width: width.ceil(), height, parts, emote }
+        })
+        .filter(|line| line.width > 0.0)
+        .collect()
+}
+
+/// Tarjeta a medio montar, en píxeles con el origen arriba a la izquierda.
+struct CardDraft {
+    size: (f32, f32),
+    fills: Vec<platform::text::Fill>,
+    images: Vec<platform::text::CardImage>,
+    texts: Vec<platform::text::TextRun>,
+}
+
+impl CardDraft {
+    fn new(size: (f32, f32)) -> Self {
+        Self { size, fills: Vec::new(), images: Vec::new(), texts: Vec::new() }
+    }
+
+    /// Pone las líneas de un mensaje, con sus emojis en orden, desde `top` hacia abajo.
+    fn add_lines(&mut self, lines: Vec<ChatCardLine>, emotes: Vec<EmoteImage>, left: f32, mut top: f32) {
+        let mut emotes = emotes.into_iter();
+        for line in lines {
+            for (x, part) in line.parts {
+                let height = part.as_ref().map_or(line.emote, |block| block.h);
+                let y = top + ((line.height - height) / 2.0).round();
+                match part {
+                    Some(block) => self.texts.push(block.at(left + x, y)),
+                    // Entera y centrada en su cuadrado, sin deformarla.
+                    None => self.images.extend(emotes.next().flatten().map(|(bytes, (iw, ih))| {
+                        let side = line.emote;
+                        let scale = (side / iw.max(1) as f32).min(side / ih.max(1) as f32);
+                        let (w, h) = (iw as f32 * scale, ih as f32 * scale);
+                        let (ex, ey) = (left + x + (side - w) / 2.0, y + (side - h) / 2.0);
+                        platform::text::CardImage { bytes, x: ex, y: ey, w, h, radius: 0.0 }
+                    })),
+                }
+            }
+            top += line.height;
+        }
+    }
+
+    /// `None` si no es un tamaño que se pueda pintar.
+    fn finish(self) -> Option<platform::text::Card> {
+        Some(platform::text::Card {
+            width: card_side(self.size.0)?,
+            height: card_side(self.size.1)?,
+            fills: self.fills,
+            images: self.images,
+            texts: self.texts,
+        })
+    }
 }
 
 /// Lo que tarda en entrar el mensaje del chat.
