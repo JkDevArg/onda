@@ -41,7 +41,7 @@ impl Stage {
             Stage::GpuWait => "esperar a la GPU",
             Stage::Preview => "publicar la vista previa",
             Stage::Encode => "entregar a los codificadores",
-            Stage::Scene => "leer la escena",
+            Stage::Scene => "preparar la escena (ajustes, capturas y cachés)",
             Stage::Oversleep => "dormir de más",
         }
     }
@@ -53,7 +53,7 @@ impl Stage {
             Stage::GpuWait => "GPU",
             Stage::Preview => "vista previa",
             Stage::Encode => "codificar",
-            Stage::Scene => "leer escena",
+            Stage::Scene => "preparar escena",
             Stage::Oversleep => "dormir de más",
         }
     }
@@ -256,6 +256,16 @@ mod tests {
     }
 
     #[test]
+    fn scene_stage_names_everything_it_covers() {
+        let (mut watch, t0) = opened(Duration::ZERO);
+        let mut stages = Stages::default();
+        stages.add(Stage::Scene, ms(180));
+        watch.add(&stages);
+        let report = watch.tick(t0 + ms(200), ms(1), ms(170), 5).expect("aviso");
+        assert!(report.to_string().contains("se fue en preparar la escena (ajustes, capturas y cachés) 180 ms"), "{report}");
+    }
+
+    #[test]
     fn unmeasured_time_is_reported_as_other() {
         let (mut watch, t0) = opened(Duration::ZERO);
         let report = watch.tick(t0 + ms(200), ms(1), ms(170), 5).expect("aviso");
@@ -316,7 +326,7 @@ mod tests {
             report.to_string(),
             "tirón: la imagen llegó 182 ms tarde (6 saltadas); se fue en esperar a la GPU 176 ms; \
              el hilo esperaba (CPU 2 ms de 213 ms); armar 4, GPU 176, vista previa 1, codificar 1, \
-             leer escena 0, dormir de más 0, otros 1 ms"
+             preparar escena 0, dormir de más 0, otros 1 ms"
         );
     }
 }

@@ -83,14 +83,15 @@ registrar qué esperaba el compositor cuando un tick llega más de 100 ms tarde.
 una imagen llega más de 100 ms tarde, escribe una sola línea de aviso en el registro:
 
 ```text
-tirón: la imagen llegó 182 ms tarde (6 saltadas); se fue en esperar a la GPU 176 ms; el hilo esperaba (CPU 2 ms de 213 ms); armar 4, GPU 176, vista previa 1, codificar 1, leer escena 0, dormir de más 0, otros 1 ms
+tirón: la imagen llegó 182 ms tarde (6 saltadas); se fue en esperar a la GPU 176 ms; el hilo esperaba (CPU 2 ms de 213 ms); armar 4, GPU 176, vista previa 1, codificar 1, preparar escena 0, dormir de más 0, otros 1 ms
 ```
 
 - **Ventana:** desde la imagen anterior hasta este despertar, con el trabajo de la imagen
   anterior y el descanso que vino después.
 - **Etapas:** *armar* compone y envía a la GPU; *GPU* espera a que termine; *vista previa*
-  la publica; *codificar* entrega la imagen a los codificadores; *leer escena* toma la escena
-  y los ajustes (con sus cerrojos); *dormir de más* es lo que el descanso pasó de lo pedido;
+  la publica; *codificar* entrega la imagen a los codificadores; *preparar escena* toma la escena
+  y los ajustes (con sus cerrojos), abre las capturas al terminar una transición y limpia las
+  cachés; *dormir de más* es lo que el descanso pasó de lo pedido;
   *otros* es el tiempo fuera de las etapas medidas.
 - **«Esperaba» o «trabajaba»:** compara la CPU del hilo con la ventana. «Esperaba» con la
   GPU arriba apunta al driver; con *dormir de más* arriba, al planificador de Windows.
